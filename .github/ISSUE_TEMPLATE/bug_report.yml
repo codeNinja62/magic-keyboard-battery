@@ -1,0 +1,34 @@
+name: Bug report
+description: Something doesn't work, or looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: Right-click the exe, Properties, Details. Or the release you downloaded.
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and display scale
+      placeholder: Windows 11 24H2, 150%
+    validations:
+      required: true
+  - type: input
+    id: keyboard
+    attributes:
+      label: Keyboard and connection
+      placeholder: Magic Keyboard with Touch ID, Bluetooth
+  - type: textarea
+    id: shot
+    attributes:
+      label: Screenshot
+      description: Crop it to the app. Please leave out anything unrelated.

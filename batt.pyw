@@ -27,13 +27,17 @@ import hid
 import pystray
 from PIL import Image, ImageDraw, ImageFont
 
+__version__ = '1.1.0'  # the exe's file properties take it from here (build.py)
+
 # --- battery ---------------------------------------------------------------------------------
 APPLE = (0x004C, 0x05AC)  # vendor ID over Bluetooth, over USB
 BATTERY = 0x90  # input report [0x90, flags, percent] in the vendor collection (page 0xFF00, usage 0x14)
 
 
-def find_keyboard():
-    for d in hid.enumerate():
+def find_keyboard(devices=None):
+    """The first Apple keyboard that reports its battery. Matched by what it is (vendor, the battery collection,
+    "Keyboard" in its name), not by a product-ID list, so a model Apple hasn't shipped yet is found too."""
+    for d in hid.enumerate() if devices is None else devices:
         if (d['vendor_id'] in APPLE and d['usage_page'] == 0xFF00 and d['usage'] == 0x14
                 and 'Keyboard' in (d['product_string'] or '')):  # Magic Mouse/Trackpad have the same collection
             return d
@@ -101,7 +105,7 @@ def charged(was, now, done):
 
 # --- tray ------------------------------------------------------------------------------------
 RED = {False: (255, 69, 58), True: (215, 0, 21)}  # on dark / light taskbar; both clear 4.5:1
-BOLT = [(19, 1), (6, 18), (14, 18), (12, 31), (26, 13), (18, 13)]  # on a 32 grid: x 6 to 26, y 1 to 31
+BOLT = [(20, 0), (4, 19), (14, 19), (11, 32), (28, 12), (18, 12)]  # on a 32 grid: x 4 to 28, y 0 to 32
 
 
 def light_taskbar():
@@ -125,6 +129,25 @@ def contrast():
         return c & 255, c >> 8 & 255, c >> 16 & 255
 
 
+def tray_px():
+    """The tray icon's width in pixels on the primary monitor (where the tray lives), at its scale right now."""
+    try:
+        mon, dpi = user32.MonitorFromPoint(W.POINT(0, 0), 1), W.UINT()  # MONITOR_DEFAULTTOPRIMARY
+        shcore.GetDpiForMonitor(mon, 0, ctypes.byref(dpi), ctypes.byref(W.UINT()))  # MDT_EFFECTIVE_DPI
+        return user32.GetSystemMetricsForDpi(49, dpi.value) or user32.GetSystemMetrics(49)  # SM_CXSMICON
+    except (AttributeError, OSError):  # before Windows 10 1607 or 8.1: the system's value
+        return user32.GetSystemMetrics(49)
+
+
+def digits_font(size):
+    try:
+        font = ImageFont.truetype('bahnschrift.ttf', size)
+        font.set_variation_by_name('SemiBold Condensed')
+        return font
+    except OSError:  # shortcut: Bahnschrift ships with Windows 10 1709+; without it Segoe UI Bold is wider, so the
+        return ImageFont.truetype('segoeuib.ttf', size)  # digits come out a size smaller. Bundle a font if it matters.
+
+
 def render(state, light, hc=None, n=32):
     """n×n icon, drawn at the tray's own size: the percentage, with a bolt beside it while charging.
     One colour throughout: red at 20% or less on battery, else the taskbar's text colour, or a Contrast theme's (hc)."""
@@ -136,18 +159,19 @@ def render(state, light, hc=None, n=32):
     text, mask = str(state[0]) if state else '–', Image.new('L', (n, n))
     d = ImageDraw.Draw(mask)
     for size in range(n, 4, -1):  # digits at the real pixel size, so the font's hinting keeps them sharp
-        font = ImageFont.truetype('bahnschrift.ttf', size)
-        font.set_variation_by_name('SemiBold Condensed')
+        font = digits_font(size)
         left, top, right, bottom = d.textbbox((0, 0), text, font=font)
         if right - left <= n - 1 - bw and bottom - top <= n - 2:
             break
     x, y = round((n - (right - left) - bw - (1 if bolt else 0)) / 2), round((n - (bottom - top)) / 2)
     d.text((x - left, y - top), text, font=font, fill=255 if state or hc else 150)
-    if bolt:  # drawn 4x and averaged down: a slanted edge this small is jagged otherwise
-        x, big = x + right - left + 1, Image.new('L', (n * 4, n * 4))
-        ImageDraw.Draw(big).polygon([((x + (bx - 6) / 20 * bw) * 4, (n * .1 + (by - 1) / 30 * n * .8) * 4)
-                                     for bx, by in BOLT], fill=255)
-        mask.paste(255, mask=big.reduce(4))
+    if bolt:  # drawn 8x with rounded corners, then averaged down: sharp slanted tips this small look jagged
+        S, r, bh = 8, n * .0225, round(n * .8)
+        big, pts = Image.new('L', (bw * S, bh * S)), [((r + (bx - 4) / 24 * (bw - 2 * r)) * S, (r + by / 32 * (bh - 2 * r)) * S)
+                                                       for bx, by in BOLT]
+        ImageDraw.Draw(big).polygon(pts, fill=255)
+        ImageDraw.Draw(big).line(pts + pts[:1], fill=255, width=round(2 * r * S), joint='curve')  # the rounding
+        mask.paste(255, (x + right - left + 1, (n - bh) // 2), big.reduce(S))
     img = Image.new('RGBA', (n, n), fg)
     img.putalpha(mask)
     return img
@@ -169,10 +193,10 @@ warned, full = set(), set()  # low alerts sent, and the Fully Charged one
 
 def show(icon, state, name):
     global kbd, shown, status
-    light, hc = light_taskbar(), contrast()
-    if (state, name, light, hc) == shown:
+    light, hc, px = light_taskbar(), contrast(), tray_px()
+    if (state, name, light, hc, px) == shown:  # px too: the icon is redrawn when the display scale changes
         return
-    first, shown = shown is None, (state, name, light, hc)
+    first, shown = shown is None, (state, name, light, hc, px)
     was, kbd = kbd, state
     if was and not state:
         release_all()
@@ -182,7 +206,7 @@ def show(icon, state, name):
         uxtheme[136]()  # FlushMenuThemes
     except AttributeError:  # before Windows 10 1809 the menu just stays light
         pass
-    icon.icon = render(state, light, hc, user32.GetSystemMetrics(49))  # SM_CXSMICON: the tray's icon size
+    icon.icon = render(state, light, hc, px)
     icon.update_menu()
     if state and low_alert(state[0], state[1], warned):  # one notification per reading, low battery first
         icon.notify(f'{name} has {state[0]}% left. Connect the cable to charge it.', 'Low Battery')
@@ -418,6 +442,7 @@ def decide(vk, down, held, s):
 
 user32 = ctypes.WinDLL('user32', use_last_error=True)
 uxtheme = ctypes.WinDLL('uxtheme')
+shcore = ctypes.WinDLL('shcore')
 kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
 
 
@@ -462,6 +487,10 @@ user32.GetWindowThreadProcessId.argtypes = (W.HWND, ctypes.POINTER(W.DWORD))
 user32.PostMessageW.argtypes = (W.HWND, W.UINT, W.WPARAM, W.LPARAM)
 user32.CreateIconFromResourceEx.argtypes = (ctypes.c_char_p, W.DWORD, W.BOOL, W.DWORD, ctypes.c_int, ctypes.c_int, W.UINT)
 user32.CreateIconFromResourceEx.restype = W.HICON
+user32.MonitorFromPoint.argtypes = (W.POINT, W.DWORD)
+user32.MonitorFromPoint.restype = W.HANDLE
+user32.GetSystemMetricsForDpi.argtypes = (ctypes.c_int, W.UINT)
+shcore.GetDpiForMonitor.argtypes = (W.HANDLE, ctypes.c_int, ctypes.POINTER(W.UINT), ctypes.POINTER(W.UINT))
 
 
 def shell_focused():
@@ -726,6 +755,14 @@ def selftest():
         assert ('Right Option as Fn' in now) == fn and ('plain F-key' in now + other) == fn
     assert ctypes.sizeof(TASKDIALOGCONFIG) == (160 if ctypes.sizeof(ctypes.c_void_p) == 8 else 96)
     contrast()  # the system call itself must not raise
+    assert 8 <= tray_px() <= 256, tray_px()  # asked of Windows, never assumed
+    assert len(render((92, True), False, n=32).getchannel('A').getcolors()) > 8  # antialiased, not 1-bit
+    dev = lambda pid, name='Magic Keyboard', vid=0x004C, page=0xFF00, use=0x14: dict(
+        vendor_id=vid, product_id=pid, usage_page=page, usage=use, product_string=name)
+    for pid in (0x0267, 0x026C, 0x029C, 0x0322, 0x0999):  # shipped models, and one Apple hasn't made yet
+        assert all(find_keyboard([dev(pid, vid=v)]) for v in APPLE), hex(pid)  # over Bluetooth and over USB
+    assert not any(find_keyboard([d]) for d in (dev(0x0265, 'Magic Trackpad 2'), dev(0x0267, page=0x0C), dev(0x0267, use=1),
+                                                  dev(0x0267, vid=0x046D), dev(0x0267, name=None)))
     opened, real = [], (pystray.Icon._on_notify, globals()['clicked_icon'])
     try:  # a click on the icon while its menu is open closes the menu; the click after that opens it again
 
@@ -814,7 +851,7 @@ def main():
         pystray.Menu.SEPARATOR,
         pystray.MenuItem('Quit Magic Keyboard Battery', quit_app),
     )
-    icon = Tray('MagicKeyboard', render(None, light_taskbar(), contrast(), user32.GetSystemMetrics(49)),
+    icon = Tray('MagicKeyboard', render(None, light_taskbar(), contrast(), tray_px()),
                 'Magic Keyboard', menu)
 
     def setup(icon):

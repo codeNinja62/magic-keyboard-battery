@@ -1,9 +1,13 @@
 # Magic Keyboard Battery
 
+[![CI](https://github.com/codeNinja62/magic-keyboard-battery/actions/workflows/ci.yml/badge.svg)](https://github.com/codeNinja62/magic-keyboard-battery/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/codeNinja62/magic-keyboard-battery)](https://github.com/codeNinja62/magic-keyboard-battery/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Battery level and charging status for Apple's **Magic Keyboard with Touch ID** on Windows, right in the
 taskbar, plus the key fixes that make a Mac keyboard comfortable on a PC. Free, no account, no internet.
 
-![The tray icon on a dark and a light taskbar, its real 20 pixel image enlarged: 92 percent with a bolt while charging, 42 percent, 15 percent in red, and a dash when the keyboard is not connected](docs/icons.png)
+![The tray icon on a dark and a light taskbar: 92 percent with a bolt while charging, 42 percent, 15 percent in red, and a dash when the keyboard is not connected](docs/icons.png)
 
 ## Download
 
@@ -48,6 +52,22 @@ Page Down. Turn it off if you type with AltGr.
 **Key Guide** in the menu shows the keys as you've set them, with the other settings under **Other Settings**.
 
 <img src="docs/key-guide.png" width="570" alt="The Key Guide: Command Key: Alt (Windows Layout) as the heading, the keys in use below it, and Other Settings collapsed">
+
+## Supported keyboards
+
+| Keyboard | Bluetooth | USB cable |
+| --- | --- | --- |
+| Magic Keyboard with Touch ID | Tested | Expected |
+| Magic Keyboard, Magic Keyboard with Numeric Keypad, Touch ID and Numeric Keypad (all generations) | Expected | Expected |
+
+"Expected" means it should be found by the rule below, but nobody has confirmed it on that model yet. If you have
+one, a [Keyboard report](https://github.com/codeNinja62/magic-keyboard-battery/issues/new/choose) takes a minute and
+turns it into "Tested". Magic Trackpad and Magic Mouse are not supported.
+
+**How a keyboard is recognised.** Not from a list of model IDs, which goes stale with every new model. The app
+accepts any device from Apple's Bluetooth or USB vendor ID that has the battery collection (`0xFF00`/`0x14`) and
+"Keyboard" in its name. Trackpads and mice carry the same collection, so the name is what tells them apart. Other
+open-source battery tools match fixed product IDs, so each new model needs a code change.
 
 ## Known limits
 

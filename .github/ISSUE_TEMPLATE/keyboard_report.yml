@@ -1,0 +1,33 @@
+name: Keyboard report
+description: Tell us whether your Apple keyboard is recognised, or ask for a new model
+labels: [hardware]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Keyboard
+      placeholder: Magic Keyboard with Numeric Keypad (USB-C), A2520
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options: [Works, Not found, Wrong level or charging state]
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection
+      options: [Bluetooth, USB cable, Both tried]
+    validations:
+      required: true
+  - type: textarea
+    id: devices
+    attributes:
+      label: Output of the command in CONTRIBUTING.md
+      description: With the keyboard connected. Remove serial numbers.
+      render: text
+    validations:
+      required: true
