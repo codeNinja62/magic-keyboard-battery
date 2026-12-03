@@ -5,15 +5,18 @@
   pythonw batt.pyw              or run the script itself
   python batt.pyw --selftest    check the logic without the keyboard
 
-Tray icon: the battery percentage, or a bolt while charging; red at 20% or less (Contrast themes: the
-theme's text colour only). Hover for details. Notifications at 20% and 10%, and when a charge finishes.
-What the keys do is GUIDE below, which the menu's Key Guide shows.
+Tray icon: the battery percentage, with a bolt beside it while charging; red at 20% or less on battery
+(Contrast themes: the theme's text colour only). Hover for details. Notifications at 20% and 10%, and when a
+charge finishes. What the keys do is guide() below, which the menu's Key Guide shows.
 """
 import ctypes
+import io
+import itertools
 import json
 import os
 import queue
 import sys
+import textwrap
 import threading
 import time
 import uuid
@@ -98,7 +101,7 @@ def charged(was, now, done):
 
 # --- tray ------------------------------------------------------------------------------------
 RED = {False: (255, 69, 58), True: (215, 0, 21)}  # on dark / light taskbar; both clear 4.5:1
-BOLT = [(19, 1), (6, 18), (14, 18), (12, 31), (26, 13), (18, 13)]
+BOLT = [(19, 1), (6, 18), (14, 18), (12, 31), (26, 13), (18, 13)]  # on a 32 grid: x 6 to 26, y 1 to 31
 
 
 def light_taskbar():
@@ -122,26 +125,31 @@ def contrast():
         return c & 255, c >> 8 & 255, c >> 16 & 255
 
 
-def render(state, light, hc=None):
-    """32x32 icon (pystray loads it at the system icon size): bolt while charging, else the percentage.
-    hc: a Contrast theme's text colour, used solid for everything (the number alone says low)."""
+def render(state, light, hc=None, n=32):
+    """n×n icon, drawn at the tray's own size: the percentage, with a bolt beside it while charging.
+    One colour throughout: red at 20% or less on battery, else the taskbar's text colour, or a Contrast theme's (hc)."""
     fg = hc or ((0, 0, 0) if light else (255, 255, 255))
-    img = Image.new('RGBA', (32, 32))
-    d = ImageDraw.Draw(img)
-    if state and state[1]:
-        d.polygon(BOLT, fill=fg)
-        return img
-    if state is None:
-        text, fill = '–', fg + (255 if hc else 150,)
-    else:
-        text, fill = str(state[0]), (RED[light] if state[0] <= 20 and not hc else fg) + (255,)
-    for size in range(32, 8, -1):
+    if state and state[0] <= 20 and not state[1] and not hc:
+        fg = RED[light]  # red asks for the cable, so it goes once the cable is in
+    bolt = state and state[1] and state[0] < 100  # at 100% the number says it; the menu says Charged
+    bw = round(n * .3) if bolt else 0
+    text, mask = str(state[0]) if state else '–', Image.new('L', (n, n))
+    d = ImageDraw.Draw(mask)
+    for size in range(n, 4, -1):  # digits at the real pixel size, so the font's hinting keeps them sharp
         font = ImageFont.truetype('bahnschrift.ttf', size)
         font.set_variation_by_name('SemiBold Condensed')
         left, top, right, bottom = d.textbbox((0, 0), text, font=font)
-        if right - left <= 31 and bottom - top <= 30:
+        if right - left <= n - 1 - bw and bottom - top <= n - 2:
             break
-    d.text(((32 - right - left) / 2, (32 - bottom - top) / 2), text, font=font, fill=fill)
+    x, y = round((n - (right - left) - bw - (1 if bolt else 0)) / 2), round((n - (bottom - top)) / 2)
+    d.text((x - left, y - top), text, font=font, fill=255 if state or hc else 150)
+    if bolt:  # drawn 4x and averaged down: a slanted edge this small is jagged otherwise
+        x, big = x + right - left + 1, Image.new('L', (n * 4, n * 4))
+        ImageDraw.Draw(big).polygon([((x + (bx - 6) / 20 * bw) * 4, (n * .1 + (by - 1) / 30 * n * .8) * 4)
+                                     for bx, by in BOLT], fill=255)
+        mask.paste(255, mask=big.reduce(4))
+    img = Image.new('RGBA', (n, n), fg)
+    img.putalpha(mask)
     return img
 
 
@@ -174,7 +182,7 @@ def show(icon, state, name):
         uxtheme[136]()  # FlushMenuThemes
     except AttributeError:  # before Windows 10 1809 the menu just stays light
         pass
-    icon.icon = render(state, light, hc)
+    icon.icon = render(state, light, hc, user32.GetSystemMetrics(49))  # SM_CXSMICON: the tray's icon size
     icon.update_menu()
     if state and low_alert(state[0], state[1], warned):  # one notification per reading, low battery first
         icon.notify(f'{name} has {state[0]}% left. Connect the cable to charge it.', 'Low Battery')
@@ -249,9 +257,50 @@ def quit_app(icon):
     icon.stop()
 
 
-def key_guide(icon, item):  # a standard message box: screen readers, Esc and Ctrl+C all work
+def guide(s):
+    """The Key Guide for settings s: (main instruction, the keys as they're set now, what the other settings do)."""
+    fkeys = ('F1 F2: screen brightness.\n' if VK_F1 in TOP_ROW else '') + FKEYS + (
+        '\nRight Option+F-key types the plain F-key (F5 refresh).' if s['fn'] else '')
+    sections = [(f'Command Key: {label}', text + '\n' + lock + ' locks the PC.', s['command'] == mode)
+                for mode, (label, text, lock) in MODES.items()]
+    sections += [('Use F1–F12 as Special Keys', fkeys, s['media']), ('Use Right Option as Fn', FN, s['fn'])]
+    (title, text, _), = (sec for sec in sections[:3] if sec[2])  # the Command Key in use heads the dialog
+    now = [text] + [head + '\n' + textwrap.indent(body, '      ') for head, body, on in sections[3:] if on]
+    other = [head + '\n' + textwrap.indent(body, '      ') for head, body, on in sections if not on]
+    return title, '\n\n'.join(now), '\n\n'.join(other)
+
+
+class TASKDIALOGCONFIG(ctypes.Structure):
+    _pack_ = 1  # commctrl.h packs it
+    _fields_ = [('cbSize', W.UINT), ('hwndParent', W.HWND), ('hInstance', W.HINSTANCE), ('dwFlags', ctypes.c_int),
+                ('dwCommonButtons', ctypes.c_int), ('pszWindowTitle', W.LPCWSTR), ('hMainIcon', W.HICON),
+                ('pszMainInstruction', W.LPCWSTR), ('pszContent', W.LPCWSTR), ('cButtons', W.UINT),
+                ('pButtons', ctypes.c_void_p), ('nDefaultButton', ctypes.c_int), ('cRadioButtons', W.UINT),
+                ('pRadioButtons', ctypes.c_void_p), ('nDefaultRadioButton', ctypes.c_int),
+                ('pszVerificationText', W.LPCWSTR), ('pszExpandedInformation', W.LPCWSTR),
+                ('pszExpandedControlText', W.LPCWSTR), ('pszCollapsedControlText', W.LPCWSTR),
+                ('hFooterIcon', W.HICON), ('pszFooter', W.LPCWSTR), ('pfCallback', ctypes.c_void_p),
+                ('lpCallbackData', ctypes.c_ssize_t), ('cxWidth', W.UINT)]
+
+
+def show_guide(title, now, other):
+    """A task dialog: your keys up top, the other settings behind a disclosure; Close, Esc and screen readers work."""
+    footer = "Windows can't see the fn and Touch ID keys."
+    try:
+        ctypes.windll.comctl32.TaskDialogIndirect(ctypes.byref(TASKDIALOGCONFIG(
+            ctypes.sizeof(TASKDIALOGCONFIG), dwFlags=0x8, dwCommonButtons=0x20,  # Esc closes; a Close button
+            pszWindowTitle='Key Guide', pszMainInstruction=title, pszContent=now, pszExpandedInformation=other,
+            pszExpandedControlText='Other Settings', pszFooter=footer)), None, None, None)
+    except AttributeError:  # no Common Controls 6 (a python.exe without its manifest): a plain message box
+        user32.MessageBoxW(None, '\n\n'.join((title, now, other, footer)), 'Key Guide', 0x10000)
+
+
+def key_guide(icon, item):
+    old, pid = user32.FindWindowW('#32770', 'Key Guide'), W.DWORD()
+    if old and user32.GetWindowThreadProcessId(old, ctypes.byref(pid)) and pid.value == os.getpid():
+        user32.PostMessageW(old, 0x10, 0, 0)  # WM_CLOSE: one at a time, and never out of date with the menu
     # its own thread: menu callbacks run on the hook's thread, and Windows drops a hook that stops answering
-    threading.Thread(target=user32.MessageBoxW, args=(None, GUIDE, 'Key Guide', 0x10040), daemon=True).start()
+    threading.Thread(target=show_guide, args=guide(settings), daemon=True).start()
 
 
 # --- keys ------------------------------------------------------------------------------------
@@ -291,36 +340,18 @@ TOP_ROW = {VK_F1: DIM, VK_F2: BRIGHTEN, VK_F3: (VK_LWIN, VK_TAB), VK_F4: (VK_LWI
            VK_F7: VK_PREV_TRACK, VK_F8: VK_PLAY_PAUSE, VK_F9: VK_NEXT_TRACK,
            VK_F10: VK_VOLUME_MUTE, VK_F11: VK_VOLUME_DOWN, VK_F12: VK_VOLUME_UP}
 NAV = {VK_PRIOR, VK_NEXT, VK_END, VK_HOME, VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_INSERT, VK_DELETE}
-GUIDE = """Command Key: Alt (Windows Layout)
-      Command is Alt, Option is the Windows key.
-
-Command Key: Ctrl (Mac Shortcuts)
-      Command+C, V, Z, W and the rest work as on a Mac.
-      Command+Tab switches apps. Command+Q quits.
-      Command+Left / Right: start / end of the line.
-      Command+Up / Down: top / bottom.
-      Option+Left / Right: a word. Option+Delete: a word.
-      Control is the Windows key. Control+Tab: next tab.
-
-Command Key: Windows (No Change)
-      Every key does what Windows says it does.
-
-Use F1–F12 as Special Keys
-      F1 F2 brightness (laptops), F3 Task View, F4 Search,
-      F5 Voice Typing, F6 Notifications, F7–F9 media,
-      F10 mute, F11 F12 volume.
-      Right Option+F-key types the plain F-key (F5 refresh).
-
-Use Right Option as Fn
-      Right Option+Delete: forward delete.
-      Right Option+arrows: Home, End, Page Up, Page Down.
-      Turn it off if you type with AltGr.
-
-Lock the PC
-      Option+L (Windows Layout), Control+L (Mac Shortcuts),
-      Command+L (No Change).
-
-Windows can't see the fn and Touch ID keys."""
+# The Key Guide's text (guide()); MODES also labels the Command Key menu. Each mode: (label, what it does, lock keys)
+MODES = {'alt': ('Alt (Windows Layout)', 'Command is Alt, Option is the Windows key.', 'Option+L'),
+         'ctrl': ('Ctrl (Mac Shortcuts)', 'Command+C, V, Z, W and the rest work as on a Mac.\n'
+                  'Command+Tab switches apps. Command+Q quits.\n'
+                  'Command+Left / Right: start / end of the line.\n'
+                  'Command+Up / Down: top / bottom.\n'
+                  'Option+Left / Right / Delete: a word at a time.\n'
+                  'Control is the Windows key. Control+Tab: next tab.', 'Control+L'),
+         'win': ('Windows (No Change)', 'Every key does what Windows says it does.', 'Command+L')}
+FKEYS = 'F3 Task View, F4 Search, F5 Voice Typing,\nF6 Notifications, F7–F9 media, F10 mute, F11 F12 volume.'
+FN = ('Right Option+Delete: forward delete.\nRight Option+arrows: Home, End, Page Up, Page Down.\n'
+      'Turn it off if you type with AltGr.')
 
 
 def tap(keys):
@@ -425,6 +456,12 @@ user32.LockWorkStation.restype = W.BOOL
 user32.GetForegroundWindow.restype = W.HWND
 user32.GetClassNameW.argtypes = (W.HWND, W.LPWSTR, ctypes.c_int)
 user32.MessageBoxW.argtypes = (W.HWND, W.LPCWSTR, W.LPCWSTR, W.UINT)
+user32.FindWindowW.argtypes = (W.LPCWSTR, W.LPCWSTR)
+user32.FindWindowW.restype = W.HWND
+user32.GetWindowThreadProcessId.argtypes = (W.HWND, ctypes.POINTER(W.DWORD))
+user32.PostMessageW.argtypes = (W.HWND, W.UINT, W.WPARAM, W.LPARAM)
+user32.CreateIconFromResourceEx.argtypes = (ctypes.c_char_p, W.DWORD, W.BOOL, W.DWORD, ctypes.c_int, ctypes.c_int, W.UINT)
+user32.CreateIconFromResourceEx.restype = W.HICON
 
 
 def shell_focused():
@@ -668,13 +705,26 @@ def selftest():
         assert Icon.notes[2:] == ['Battery Level Is in the Taskbar'] and settings['hinted']
     finally:
         globals()['save_settings'] = real_save
-    for light in (False, True):
-        for st in (None, (5, False), (42, False), (100, False), (42, True)):
-            img = render(st, light)
-            assert img.size == (32, 32) and img.getbbox(), (st, light)
+    for n in (16, 20, 32):  # the tray's sizes at 100%, 125% and 200%
+        for light in (False, True):
+            for st in (None, (5, False), (42, False), (100, False), (42, True), (5, True)):
+                img = render(st, light, n=n)
+                assert img.size == (n, n) and img.getbbox(), (st, light, n)
+            assert render((42, True), light, n=n).tobytes() != render((42, False), light, n=n).tobytes()  # the bolt
+            assert render((100, True), light, n=n).tobytes() == render((100, False), light, n=n).tobytes()
+    colours = lambda img: {c[:3] for _, c in img.getcolors(4096) if c[3]}  # every pixel drawn, edges included
+    assert colours(render((15, False), False, n=20)) == {RED[False]}  # low on battery: all red, bolt-free
+    assert colours(render((15, True), False, n=20)) == {(255, 255, 255)}  # charging: red goes, the bolt shows
     desert = (61, 61, 61)  # Desert's text colour: low battery and the dash stay solid theme colour, never red
-    for st in ((5, False), None):
-        assert {c[:3] for _, c in render(st, False, desert).getcolors(1024) if c[3] == 255} == {desert}, st
+    for st in ((5, False), None, (5, True)):
+        assert colours(render(st, False, desert, 20)) == {desert}, st
+    for mode, media, fn in itertools.product(MODES, (False, True), (False, True)):
+        title, now, other = guide({'command': mode, 'media': media, 'fn': fn})
+        assert title == f'Command Key: {MODES[mode][0]}' and MODES[mode][1] in now, mode
+        assert all(f'Command Key: {label}' in other for m, (label, _, _) in MODES.items() if m != mode)
+        assert ('Special Keys' in now) == media and ('Special Keys' in other) != media
+        assert ('Right Option as Fn' in now) == fn and ('plain F-key' in now + other) == fn
+    assert ctypes.sizeof(TASKDIALOGCONFIG) == (160 if ctypes.sizeof(ctypes.c_void_p) == 8 else 96)
     contrast()  # the system call itself must not raise
     opened, real = [], (pystray.Icon._on_notify, globals()['clicked_icon'])
     try:  # a click on the icon while its menu is open closes the menu; the click after that opens it again
@@ -690,6 +740,10 @@ def selftest():
         p.closed_by_click = time.monotonic() - 2  # a stale close never eats a later click
         p._on_notify(0, 0x202)
         assert opened == [0x201, 0x205, 0x205, 0x205], opened  # the second click's button-up alone was swallowed
+        p._icon, p._icon_handle = render((42, True), False, n=20), None
+        p._assert_icon_handle()  # Windows takes the 20 px PNG as is: a real icon handle, no ICO resize
+        assert p._icon_handle, 'CreateIconFromResourceEx failed'
+        user32.DestroyIcon(p._icon_handle)
     finally:
         pystray.Icon._on_notify, globals()['clicked_icon'] = real
     print('selftest ok')
@@ -710,10 +764,23 @@ class Tray(pystray.Icon):
             self.closed_by_click = time.monotonic()
         return 0
 
+    def _assert_icon_handle(self):  # the icon at its own size: pystray's saves a 20 px one as a 16 px ICO
+        # shortcut: overrides pystray's private loader, and sizes for the system DPI only (a second monitor at
+        # another scale stretches it); recheck on a pystray upgrade, or if someone reports a blurry icon there
+        if not self._icon_handle:
+            png = io.BytesIO()
+            self.icon.save(png, 'PNG')
+            self._icon_handle = user32.CreateIconFromResourceEx(png.getvalue(), png.tell(), True, 0x30000,
+                                                                *self.icon.size, 0)  # icon resource version 3
+
 
 def main():
     if '--selftest' in sys.argv:
         return selftest()
+    try:  # sharp menu, Key Guide and icon at 125% and up; unaware, Windows stretches them like a photo
+        user32.SetProcessDpiAwarenessContext(W.HANDLE(-4))  # PER_MONITOR_AWARE_V2, before any window
+    except AttributeError:  # before Windows 10 1703: stretched, as before
+        pass
     kernel32.CreateMutexW(None, False, 'Local\\MagicKeyboardBattery')
     if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: already running
         return
@@ -737,8 +804,7 @@ def main():
         pystray.MenuItem('Command Key', pystray.Menu(*(  # three related choices: a submenu (menus.md › Submenus)
             pystray.MenuItem(label, toggle('command', value), radio=True,
                              checked=lambda item, value=value: settings['command'] == value)
-            for label, value in (('Alt (Windows Layout)', 'alt'), ('Ctrl (Mac Shortcuts)', 'ctrl'),
-                                 ('Windows (No Change)', 'win'))))),
+            for value, (label, _, _) in MODES.items()))),
         pystray.MenuItem('Use F1–F12 as Special Keys', toggle('media'), checked=lambda item: settings['media']),
         pystray.MenuItem('Use Right &Option as Fn', toggle('fn'),  # &: its own access key, not U again
                          checked=lambda item: settings['fn']),
@@ -748,7 +814,8 @@ def main():
         pystray.Menu.SEPARATOR,
         pystray.MenuItem('Quit Magic Keyboard Battery', quit_app),
     )
-    icon = Tray('MagicKeyboard', render(None, light_taskbar(), contrast()), 'Magic Keyboard', menu)
+    icon = Tray('MagicKeyboard', render(None, light_taskbar(), contrast(), user32.GetSystemMetrics(49)),
+                'Magic Keyboard', menu)
 
     def setup(icon):
         icon.visible = True

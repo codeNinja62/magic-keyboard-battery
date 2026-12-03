@@ -3,7 +3,7 @@
 Battery level and charging status for Apple's **Magic Keyboard with Touch ID** on Windows, right in the
 taskbar, plus the key fixes that make a Mac keyboard comfortable on a PC. Free, no account, no internet.
 
-![The tray icon on a dark and a light taskbar: 92 percent, charging, 15 percent in red, and a dash when the keyboard is not connected](docs/icons.png)
+![The tray icon on a dark and a light taskbar, its real 20 pixel image enlarged: 92 percent with a bolt while charging, 42 percent, 15 percent in red, and a dash when the keyboard is not connected](docs/icons.png)
 
 ## Download
 
@@ -16,8 +16,8 @@ No Python needed. Windows 11; Windows 10 is untested.
 
 ## What it shows
 
-- The battery percentage in the tray, a bolt while charging, red at 20% or less, and a dash while the keyboard
-  is off or asleep. Hover for details.
+- The battery percentage in the tray, drawn sharp at the tray's own size, with a bolt beside it while charging.
+  Red at 20% or less on battery, and a dash while the keyboard is off or asleep. Hover for details.
 - Notifications at 20% and 10%, and when a charge finishes.
 - Contrast themes are respected: the icon uses the theme's text colour.
 
@@ -45,9 +45,9 @@ Page Down. Turn it off if you type with AltGr.
 
 **Lock the PC:** Option+L (Windows Layout), Control+L (Mac Shortcuts), Command+L (No Change).
 
-**Key Guide** in the menu shows all of this.
+**Key Guide** in the menu shows the keys as you've set them, with the other settings under **Other Settings**.
 
-<img src="docs/key-guide.png" width="400" alt="The Key Guide window listing the key mappings above">
+<img src="docs/key-guide.png" width="570" alt="The Key Guide: Command Key: Alt (Windows Layout) as the heading, the keys in use below it, and Other Settings collapsed">
 
 ## Known limits
 
