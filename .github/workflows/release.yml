@@ -23,7 +23,7 @@ jobs:
           $v = (Select-String -Path batt.pyw -Pattern "^__version__ = '([^']+)'").Matches[0].Groups[1].Value
           if ("v$v" -ne $env:TAG) { throw "tag $env:TAG does not match __version__ $v" }
       - run: python build.py
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/MagicKeyboardBattery.exe
       - name: Publish
