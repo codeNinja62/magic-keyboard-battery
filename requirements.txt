@@ -1,0 +1,5 @@
+# pystray is pinned: batt.pyw overrides its private win32 click handler (see the shortcut: notes there)
+hidapi==0.15.0
+pystray==0.19.5
+pillow==12.1.1
+pyinstaller==6.22.3  # only build.py needs it
