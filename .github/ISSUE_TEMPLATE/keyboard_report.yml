@@ -13,7 +13,7 @@ body:
     id: result
     attributes:
       label: Result
-      options: [Works, Not found, Wrong level or charging state]
+      options: [Works, Not found, Wrong level or charging state, Globe or Touch ID key doesn't work]
     validations:
       required: true
   - type: dropdown

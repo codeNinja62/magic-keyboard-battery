@@ -2,15 +2,21 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-23
+
+The Globe and Touch ID keys work, the battery tells you how long it will last, and keys no longer get stuck.
 
 ### Added
+- The **Globe** and **Touch ID** keys work, also while charging. The app offers to turn them on when it first opens,
+  and does everything after one Windows permission prompt; a USB cable then only charges the keyboard. Globe tapped
+  opens the emoji panel and held is a real Fn key; Touch ID locks the PC. Each can be changed to one of seven actions.
 - How long the battery should last, or how long until it's full, in the menu and the tooltip.
 - **Low Battery Alerts**: 30% and 10%, 20% and 10%, only 10%, or off.
 - **Bluetooth Settings…** in the menu.
 - Opening the app while it is already running says so, instead of seeming to do nothing.
 
 ### Fixed
+- The key fixes work while the keyboard is connected by USB cable. Before, the app said it wasn't connected.
 - After the lock screen, Ctrl+Alt+Delete or a UAC prompt, a modifier no longer stays stuck, and F1–F12 no longer lose
   their special keys until that modifier is pressed again.
 - Locking the PC with Option+L or Control+L, or losing the keyboard while a key is held, no longer risks opening Start
@@ -20,9 +26,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 - The menu is no longer rebuilt while it is open, when the level or the charger changes.
 - **Start with Windows** shows it when Task Manager or Settings turned it off, and turning it on works again.
 - Every menu item has its own access key.
+- When the keyboard isn't connected, the tooltip says to check Bluetooth.
 
 ### Changed
 - Running from source needs Python 3.11 or newer; 3.10 no longer gets security fixes.
+- Pillow 13, and current versions of the GitHub Actions. Every pull request now builds the exe and tests it.
 
 ## [1.1.0] - 2026-12-03
 

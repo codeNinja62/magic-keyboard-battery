@@ -33,6 +33,9 @@ python -c "import hid; [print(d) for d in hid.enumerate() if d['vendor_id'] in (
 
 Run it with the keyboard connected, and again over USB if you can. Please remove serial numbers.
 
+The Globe and Touch ID keys need two byte patterns in the keyboard's Bluetooth description (`SWAPS` in `batt.pyw`). If the
+app never offers to turn them on, say so in the report, with your model number.
+
 ## Pull requests
 
 One topic per pull request. Say how you checked it. For anything visible, attach a screenshot cropped to the app.
