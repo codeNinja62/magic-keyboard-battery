@@ -2,9 +2,7 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
-
-Becomes 1.4.0.
+## [1.4.0] - 2026-12-23
 
 Open it, follow the pictures, done.
 
