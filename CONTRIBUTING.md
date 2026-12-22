@@ -9,7 +9,7 @@ change really needs a second file.
 pip install -r requirements.txt
 python batt.pyw --selftest   # no keyboard needed; run before every commit, CI runs it too
 pythonw batt.pyw             # run the app
-python build.py              # build dist\MagicKeyboardBattery.exe (runs the selftest first)
+python build.py              # build dist\SugmaBoard.exe (runs the selftest first)
 ```
 
 Python 3.11 or newer, on Windows. Write files with LF line endings.

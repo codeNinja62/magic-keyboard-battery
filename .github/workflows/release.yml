@@ -25,20 +25,20 @@ jobs:
       - run: python build.py
       - uses: actions/attest-build-provenance@v4
         with:
-          subject-path: dist/MagicKeyboardBattery.exe
+          subject-path: dist/SugmaBoard.exe
       - name: Publish
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
           $v = $env:TAG.TrimStart('v')
-          $hash = (Get-FileHash dist\MagicKeyboardBattery.exe -Algorithm SHA256).Hash
+          $hash = (Get-FileHash dist\SugmaBoard.exe -Algorithm SHA256).Hash
           $m = [regex]::Match((Get-Content CHANGELOG.md -Raw), "(?ms)^## \[$([regex]::Escape($v))\][^\n]*\n(.*?)(?=^## \[|\z)")
           $notes = @(
             $m.Groups[1].Value.Trim(), '',
-            '**Get it:** download `MagicKeyboardBattery.exe` below and open it. To update, quit the old one first and replace it. The app is not code-signed yet, so Windows may warn you: choose **More info**, then **Run anyway**.', '',
+            '**Get it:** download `SugmaBoard.exe` below and open it. To update, quit the old one first and replace it. The app is not code-signed yet, so Windows may warn you: choose **More info**, then **Run anyway**.', '',
             '**SHA256:**', '```', $hash, '```',
-            'Verify the build: `gh attestation verify MagicKeyboardBattery.exe --repo ${{ github.repository }}`'
+            'Verify the build: `gh attestation verify SugmaBoard.exe --repo ${{ github.repository }}`'
           ) -join "`n"
           Set-Content -Path notes.md -Value $notes -Encoding utf8
-          gh release create $env:TAG dist/MagicKeyboardBattery.exe --title "Magic Keyboard Battery $v" --notes-file notes.md
+          gh release create $env:TAG dist/SugmaBoard.exe --title "Sugma Board $v" --notes-file notes.md

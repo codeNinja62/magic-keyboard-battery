@@ -12,7 +12,7 @@ body:
     id: version
     attributes:
       label: App version
-      description: Right-click the exe, Properties, Details. Or the release you downloaded.
+      description: Choose About in the app's menu.
     validations:
       required: true
   - type: input

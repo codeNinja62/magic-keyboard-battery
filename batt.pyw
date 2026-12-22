@@ -1,6 +1,6 @@
-"""Magic Keyboard with Touch ID on Windows: battery and charging in the tray, plus the key fixes it needs.
+"""Sugma Board: Magic Keyboard with Touch ID on Windows, battery and charging in the tray, plus the key fixes it needs.
 
-  dist\\MagicKeyboardBattery.exe run it, no Python needed (tray icon; click it for the menu)
+  dist\\SugmaBoard.exe run it, no Python needed (tray icon; click it for the menu)
   python build.py               make that exe (needs: pip install -r requirements.txt)
   pythonw batt.pyw              or run the script itself
   python batt.pyw --selftest    check the logic without the keyboard
@@ -29,7 +29,7 @@ import hid
 import pystray
 from PIL import Image, ImageDraw, ImageFont
 
-__version__ = '1.2.0'  # the exe's file properties take it from here (build.py)
+__version__ = '1.3.0'  # the exe's file properties take it from here (build.py)
 
 # --- battery ---------------------------------------------------------------------------------
 APPLE = (0x004C, 0x05AC)  # vendor ID over Bluetooth, over USB
@@ -424,14 +424,14 @@ class TASKDIALOG_BUTTON(ctypes.Structure):
     _fields_ = [('nButtonID', ctypes.c_int), ('pszButtonText', W.LPCWSTR)]
 
 
-def dialog(window, title, text, action=None, more=None, footer=None):
-    """A task dialog, which Esc closes and screen readers read: a Close button, or `action` and Cancel. True if
-    `action` was chosen. more: (label, text) behind a disclosure."""
+def dialog(window, title, text, action=None, more=None, footer=None, leave=0x8):
+    """A task dialog, which Esc closes and screen readers read: a Close button, or `action` and Cancel (leave=0x20:
+    and Close). True if `action` was chosen. more: (label, text) behind a disclosure."""
     label, extra = more or (None, None)
     button, pressed = TASKDIALOG_BUTTON(1, action), ctypes.c_int()  # 1: IDOK, as the message box returns
     try:
         ctypes.windll.comctl32.TaskDialogIndirect(ctypes.byref(TASKDIALOGCONFIG(
-            ctypes.sizeof(TASKDIALOGCONFIG), dwFlags=0x8, dwCommonButtons=0x8 if action else 0x20,  # Cancel / Close
+            ctypes.sizeof(TASKDIALOGCONFIG), dwFlags=0x8, dwCommonButtons=leave if action else 0x20,
             cButtons=1 if action else 0, pButtons=ctypes.addressof(button), pszWindowTitle=window,
             pszMainInstruction=title, pszContent=text, pszExpandedInformation=extra, pszExpandedControlText=label,
             pszFooter=footer)), ctypes.byref(pressed), None, None)
@@ -443,6 +443,16 @@ def dialog(window, title, text, action=None, more=None, footer=None):
 
 def show_guide(title, now, other, footer):
     dialog('Key Guide', title, now, more=('Other Settings', other), footer=footer)
+
+
+def about():
+    """The version, and the licences of what the exe is built from, which build.py puts inside it."""
+    licences = os.path.join(getattr(sys, '_MEIPASS', ''), 'LICENSES.txt')
+    if dialog('About', 'Sugma Board', f'Version {__version__}, for Magic Keyboard on Windows\n'
+              'Free and open source, under the MIT License.\n\n'
+              'An independent project, not affiliated with Apple Inc.',
+              'View Licenses' if os.path.exists(licences) else None, leave=0x20):
+        os.startfile(licences)
 
 
 def key_guide(icon, item):
@@ -616,7 +626,7 @@ def turn_on_keys(icon):
     if not asking.acquire(blocking=False):
         return
     try:
-        if dialog('Magic Keyboard Battery', 'Turn on the Globe and Touch ID keys?',
+        if dialog('Sugma Board', 'Turn on the Globe and Touch ID keys?',
                   f"Globe: tap for {ACTIONS[settings['globe']][0]}, hold for Fn.\n"
                   f"Touch ID: {ACTIONS[settings['touch']][0]}. It can't sign you in to Windows.\n"
                   'You can change both, or turn them off, in the menu.\n\n'
@@ -1338,10 +1348,11 @@ def main():
         user32.SetProcessDpiAwarenessContext(W.HANDLE(-4))  # PER_MONITOR_AWARE_V2, before any window
     except AttributeError:  # before Windows 10 1703: stretched, as before
         pass
+    # the names of the mutex, settings folder and Run value are from before 1.3.0: updating keeps the settings and startup
     kernel32.CreateMutexW(None, False, 'Local\\MagicKeyboardBattery')
     if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: say so, or a second double-click seems to do nothing
         user32.MessageBoxW(None, "Its icon is in the taskbar. If you don't see it, look under Show hidden icons (^).",
-                           'Magic Keyboard Battery Is Already Running', 0x10040)  # MB_ICONINFORMATION, foreground
+                           'Sugma Board Is Already Running', 0x10040)  # MB_ICONINFORMATION, foreground
         return
     load_settings()
     load_history()
@@ -1396,7 +1407,9 @@ def main():
             target=os.startfile, args=('ms-settings:bluetooth',), daemon=True).start()),
         pystray.MenuItem('Start with Windows', toggle_autostart, checked=lambda item: autostart()),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem('Quit Magic Keyboard Battery', quit_app),
+        pystray.MenuItem('A&bout Sugma Board', lambda icon, item: threading.Thread(  # b: A is the time left
+            target=about, daemon=True).start()),
+        pystray.MenuItem('Quit Sugma Board', quit_app),
     )
     icon = Tray('MagicKeyboard', render(None, light_taskbar(), contrast(), tray_px()),
                 'Magic Keyboard', menu)
