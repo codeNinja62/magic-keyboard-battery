@@ -80,6 +80,16 @@ Click the number by the clock. **Key Guide** shows what every key does.
 ## Questions
 
 <details>
+<summary><b>My browser won't keep the download</b></summary>
+
+<br>
+
+Open your browser's downloads list. Point to **SugmaBoardSetup.exe**, choose **⋯** or the arrow beside it, then **Keep**. Your
+browser may ask once more.
+
+</details>
+
+<details>
 <summary><b>I can't find the app</b></summary>
 
 <br>
