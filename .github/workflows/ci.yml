@@ -12,10 +12,16 @@ jobs:
       matrix:
         python: ['3.11', '3.13']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
           cache: pip
       - run: pip install -r requirements.txt
       - run: python batt.pyw --selftest
+      - run: python build.py
+      - name: The built exe passes the selftest
+        run: |
+          $p = Start-Process dist\MagicKeyboardBattery.exe --selftest -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'the exe hung, or is showing an error' }
+          if ($p.ExitCode) { throw "exit code $($p.ExitCode)" }

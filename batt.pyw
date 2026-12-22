@@ -16,6 +16,7 @@ import itertools
 import json
 import os
 import queue
+import subprocess
 import sys
 import textwrap
 import threading
@@ -28,7 +29,7 @@ import hid
 import pystray
 from PIL import Image, ImageDraw, ImageFont
 
-__version__ = '1.1.0'  # the exe's file properties take it from here (build.py)
+__version__ = '1.2.0'  # the exe's file properties take it from here (build.py)
 
 # --- battery ---------------------------------------------------------------------------------
 APPLE = (0x004C, 0x05AC)  # vendor ID over Bluetooth, over USB
@@ -44,6 +45,16 @@ def find_keyboard(devices=None):
             return d
 
 
+CABLE = 'cable'  # show()'s name for a keyboard that is connected but can't report its battery
+
+
+def by_cable(devices):
+    """An Apple keyboard is typing over USB. Windows can't start its battery interface there (code 10 on 0x0321), so
+    find_keyboard doesn't see it, but the key fixes should still work. Not a MacBook's own keyboard (Boot Camp)."""
+    return any(d['vendor_id'] == APPLE[1] and (d['usage_page'], d['usage']) == (1, 6)
+               and 'Keyboard' in (d['product_string'] or '') and 'Internal' not in d['product_string'] for d in devices)
+
+
 def parse(r):
     """(percent, charging) from report 0x90; bit 1 = Charging (Battery System usage 0x44, as Linux reads it)."""
     # shortcut: "Fully Charged" is inferred, a charge that reaches 100% (charged()); bit 2 is declared FullyCharged
@@ -56,10 +67,13 @@ def battery_loop(icon):
     h = None
     while True:
         try:
+            if time.monotonic() < let_go_until:  # an open handle would stop Windows restarting the keyboard
+                raise OSError('restarting')
             if h is None:
-                d = find_keyboard()
+                devices = hid.enumerate()
+                d = find_keyboard(devices)
                 if not d:
-                    show(icon, None, None)
+                    show(icon, None, CABLE if by_cable(devices) else None)
                     time.sleep(1)  # a scan takes about 3 ms, and the key fixes are off until one finds it
                     continue
                 h = hid.device()
@@ -241,26 +255,29 @@ def render(state, light, hc=None, n=32):
 
 def describe(state, name, eta=None):
     """(menu status line, tooltip); eta is estimate()'s line, shown under the level when there is one."""
+    if name == CABLE:
+        return 'Connected by Cable', "Magic Keyboard connected by cable\nWindows can't read its battery over USB."
     if state is None:
-        return 'Keyboard Not Connected', 'Magic Keyboard not connected\nTurn it on or press a key to wake it.'
+        return 'Keyboard Not Connected', 'Magic Keyboard not connected\nPress a key to wake it, and check that Bluetooth is on.'
     level, charging = state
     text = f'{level}%' + (' · Charged' if charging and level == 100 else ' · Charging' if charging else '')
     return f'Battery\t{text}', f'{name}\n{text}' + (f'\n{eta}' if eta else '')  # the tab right-aligns the menu value
 
 
-kbd = None  # (percent, charging) while connected; the key fixes only run then
+kbd = None  # (percent, charging) while connected; the key fixes only run then, or while cabled
+cabled = False
 shown = status = eta = None
 warned, full = set(), set()  # low alerts sent, and the Fully Charged one
 
 
 def show(icon, state, name):
-    global kbd, shown, status, eta
+    global kbd, cabled, shown, status, eta
     light, hc, px = light_taskbar(), contrast(), tray_px()
     if (state, name, light, hc, px) == shown:  # px too: the icon is redrawn when the display scale changes
         return
     first, shown = shown is None, (state, name, light, hc, px)
-    was, kbd = kbd, state
-    if was and not state:
+    was, was_cabled, kbd, cabled = kbd, cabled, state, name == CABLE
+    if (was or was_cabled) and not (kbd or cabled):
         release_all()
     log(state)
     eta = estimate(history) if state else None
@@ -280,10 +297,14 @@ def show(icon, state, name):
                     'Click it for settings and the key guide.', 'Battery Level Is in the Taskbar')
         settings['hinted'] = True
         save_settings()
+    if not settings['keys_offered'] and globe_keys() is False:  # by itself, once: nobody has to find it
+        settings['keys_offered'] = True
+        save_settings()
+        threading.Thread(target=turn_on_keys, args=(icon,), daemon=True).start()
 
 
 SETTINGS = os.path.join(os.environ.get('APPDATA', '.'), 'MagicKeyboard', 'settings.json')
-settings = dict(command='alt', media=True, fn=True, hinted=False, alert=20)
+settings = dict(command='alt', media=True, fn=True, hinted=False, alert=20, globe='emoji', touch='lock', keys_offered=False)
 # the Low Battery Alerts choices; &: each its own access key, not A three times
 ALERTS = {30: 'At &30% and 10%', 20: 'At &20% and 10%', 10: 'At &10%', 0: 'Off'}
 RUN, RUN_NAME = r'Software\Microsoft\Windows\CurrentVersion\Run', 'MagicKeyboard'
@@ -301,6 +322,9 @@ def load_settings():
         settings['command'] = 'alt'
     if settings['alert'] not in ALERTS:
         settings['alert'] = 20
+    for key, usual in (('globe', 'emoji'), ('touch', 'lock')):
+        if settings[key] not in ACTIONS:
+            settings[key] = usual
 
 
 def save_settings():
@@ -318,6 +342,13 @@ def toggle(key, value=None):
         settings[key] = not settings[key] if value is None else value
         save_settings()
     return flip
+
+
+def launch():
+    """The program and arguments that start this copy of the app."""
+    if getattr(sys, 'frozen', False):  # the built exe; __file__ would be inside its temp unpack folder
+        return [sys.executable]
+    return [os.path.join(os.path.dirname(sys.executable), 'pythonw.exe'), os.path.abspath(__file__)]
 
 
 def autostart(enable=None):
@@ -340,11 +371,8 @@ def autostart(enable=None):
             pass
         if not enable:
             winreg.DeleteValue(k, RUN_NAME)
-        elif getattr(sys, 'frozen', False):  # the built exe; __file__ would be inside its temp unpack folder
-            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, f'"{sys.executable}"')
         else:
-            exe = os.path.join(os.path.dirname(sys.executable), 'pythonw.exe')
-            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, f'"{exe}" "{os.path.abspath(__file__)}"')
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, ' '.join(f'"{part}"' for part in launch()))
 
 
 def toggle_autostart(icon, item):
@@ -352,20 +380,27 @@ def toggle_autostart(icon, item):
 
 
 def quit_app(icon):
-    global kbd
-    kbd = None
+    global kbd, cabled
+    kbd, cabled = None, False
     release_all()
     icon.stop()
 
 
-def guide(s):
-    """The Key Guide for settings s: (main instruction, the keys as they're set now, what the other settings do)."""
+def guide(s, keys_on=False):
+    """The Key Guide for settings s: (main instruction, the keys as they're set now, what the other settings do).
+    keys_on: the Globe and Touch ID keys are turned on."""
     fkeys = ('F1 F2: screen brightness.\n' if VK_F1 in TOP_ROW else '') + FKEYS + (
         '\nRight Option+F-key types the plain F-key (F5 refresh).' if s['fn'] else '')
     sections = [(f'Command Key: {label}', text + '\n' + lock + ' locks the PC.', s['command'] == mode)
                 for mode, (label, text, lock) in MODES.items()]
     sections += [('Use F1–F12 as Special Keys', fkeys, s['media']), ('Use Right Option as Fn', FN, s['fn'])]
     (title, text, _), = (sec for sec in sections[:3] if sec[2])  # the Command Key in use heads the dialog
+    if keys_on:
+        sections[3:3] = [
+            ('Globe Key', f"Tap: {ACTIONS[s['globe']][0]}.\nHold with Delete: forward delete.\n"
+             'Hold with arrows: Home, End, Page Up, Page Down.\n'
+             f"Hold with an F-key: the {'plain F-key (F5 refresh)' if s['media'] else 'special key'}.", True),
+            ('Touch ID Key', f"Press: {ACTIONS[s['touch']][0]}.", True)]
     now = [text] + [head + '\n' + textwrap.indent(body, '      ') for head, body, on in sections[3:] if on]
     other = [head + '\n' + textwrap.indent(body, '      ') for head, body, on in sections if not on]
     return title, '\n\n'.join(now), '\n\n'.join(other)
@@ -384,16 +419,30 @@ class TASKDIALOGCONFIG(ctypes.Structure):
                 ('lpCallbackData', ctypes.c_ssize_t), ('cxWidth', W.UINT)]
 
 
-def show_guide(title, now, other):
-    """A task dialog: your keys up top, the other settings behind a disclosure; Close, Esc and screen readers work."""
-    footer = "Windows can't see the fn and Touch ID keys."
+class TASKDIALOG_BUTTON(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [('nButtonID', ctypes.c_int), ('pszButtonText', W.LPCWSTR)]
+
+
+def dialog(window, title, text, action=None, more=None, footer=None):
+    """A task dialog, which Esc closes and screen readers read: a Close button, or `action` and Cancel. True if
+    `action` was chosen. more: (label, text) behind a disclosure."""
+    label, extra = more or (None, None)
+    button, pressed = TASKDIALOG_BUTTON(1, action), ctypes.c_int()  # 1: IDOK, as the message box returns
     try:
         ctypes.windll.comctl32.TaskDialogIndirect(ctypes.byref(TASKDIALOGCONFIG(
-            ctypes.sizeof(TASKDIALOGCONFIG), dwFlags=0x8, dwCommonButtons=0x20,  # Esc closes; a Close button
-            pszWindowTitle='Key Guide', pszMainInstruction=title, pszContent=now, pszExpandedInformation=other,
-            pszExpandedControlText='Other Settings', pszFooter=footer)), None, None, None)
+            ctypes.sizeof(TASKDIALOGCONFIG), dwFlags=0x8, dwCommonButtons=0x8 if action else 0x20,  # Cancel / Close
+            cButtons=1 if action else 0, pButtons=ctypes.addressof(button), pszWindowTitle=window,
+            pszMainInstruction=title, pszContent=text, pszExpandedInformation=extra, pszExpandedControlText=label,
+            pszFooter=footer)), ctypes.byref(pressed), None, None)
+        return pressed.value == 1
     except AttributeError:  # no Common Controls 6 (a python.exe without its manifest): a plain message box
-        user32.MessageBoxW(None, '\n\n'.join((title, now, other, footer)), 'Key Guide', 0x10000)
+        body = '\n\n'.join(filter(None, (title, text, extra, footer)))
+        return user32.MessageBoxW(None, body, window, 0x10001 if action else 0x10000) == 1 and bool(action)
+
+
+def show_guide(title, now, other, footer):
+    dialog('Key Guide', title, now, more=('Other Settings', other), footer=footer)
 
 
 def key_guide(icon, item):
@@ -401,12 +450,214 @@ def key_guide(icon, item):
     if old and user32.GetWindowThreadProcessId(old, ctypes.byref(pid)) and pid.value == os.getpid():
         user32.PostMessageW(old, 0x10, 0, 0)  # WM_CLOSE: one at a time, and never out of date with the menu
     # its own thread: menu callbacks run on the hook's thread, and Windows drops a hook that stops answering
-    threading.Thread(target=show_guide, args=guide(settings), daemon=True).start()
+    on = globe_keys()
+    footer = ("Touch ID can't sign you in to Windows. On a USB cable the keyboard only charges and stays on Bluetooth." if on else
+              'The Globe and Touch ID keys are off. You can turn them on in the menu.' if on is False else
+              "Windows can't see the Globe and Touch ID keys on this connection.")
+    threading.Thread(target=show_guide, args=(*guide(settings, bool(on)), footer), daemon=True).start()
+
+
+# --- Globe and Touch ID keys -------------------------------------------------------------------
+# The keyboard reports both, as usages Windows ignores: Globe (fn) on Apple's page 0xFF01, Touch ID / Lock on the
+# Consumer page. Windows reads what a Bluetooth keyboard's reports mean from a copy it cached when pairing; there,
+# these swaps call them F24 and F23, ordinary keys that the hook can see. Same length, and exactly undone by swapping
+# back. Technique: NerdKeys (github.com/Gustavo-Castello/NerdKeys) and magic-keyboard-helper-windows, both MIT.
+# A USB cable has no cached copy, and the keyboard leaves Bluetooth once Windows sets it up over USB. So a device
+# installation policy tells Windows not to: the cable charges it, and it stays on Bluetooth with both keys working.
+# shortcut: no typing by cable while Bluetooth is off or unpaired; both at once would take a signed driver.
+SWAPS = [(bytes.fromhex(a), bytes.fromhex(b)) for a, b in (
+    ('0601ff09038102', '06070009738102'),  # Globe: vendor 0xFF01/3 -> Keyboard F24
+    ('050c0940950175018102', '05070972950175018102'),  # Touch ID, USB-C model (0x0321): Consumer 0x40 -> Keyboard F23
+    ('050c09009501750181010a9e01', '050709009501750181010a7200'))]  # the Lightning one (0x029C): Consumer 0x19E -> F23
+PAIRED = winreg.HKEY_LOCAL_MACHINE, r'SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices'
+DEVICES = r'SYSTEM\CurrentControlSet\Enum'
+BLOCKED = winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions'
+# Magic Keyboards by USB product ID (as Linux's hid-ids.h lists them), to undo the policy for one no longer paired.
+MODELS = {0x0267, 0x026C, 0x029A, 0x029C, 0x029F, 0x0320, 0x0321, 0x0322}
+let_go_until = 0.0  # battery_loop keeps the keyboard closed until then
+
+
+def swap(data, on):
+    """The cached description with the two keys turned on, or back to how it was; anything unexpected is left alone."""
+    pairs = SWAPS if on else [(b, a) for a, b in SWAPS]
+    if data.count(pairs[0][0]) == 1:  # a keyboard with a Globe / fn key, not yet swapped
+        for a, b in pairs:
+            if data.count(a) == 1:
+                data = data.replace(a, b)
+    return data
+
+
+def subkeys(hive, path):
+    try:
+        with winreg.OpenKey(hive, path) as k:
+            return [winreg.EnumKey(k, i) for i in range(winreg.QueryInfoKey(k)[0])]
+    except OSError:  # no Bluetooth
+        return []
+
+
+def descriptions(*caches):
+    """(model, address, key path, value name, bytes) of each paired Apple device's cached description."""
+    hive, root = PAIRED
+    for address in subkeys(hive, root):
+        for cache in caches:
+            path = rf'{root}\{address}\{cache}'
+            try:
+                with winreg.OpenKey(hive, rf'{root}\{address}') as k:
+                    vendor, model = (winreg.QueryValueEx(k, v)[0] for v in ('VID', 'PID'))
+                if vendor not in APPLE:
+                    continue
+                with winreg.OpenKey(hive, path) as k:
+                    values = [winreg.EnumValue(k, i) for i in range(winreg.QueryInfoKey(k)[1])]
+            except OSError:  # no such value or cache
+                continue
+            yield from ((model, address, path, name, data) for name, data, kind in values
+                        if kind == winreg.REG_BINARY and data)
+
+
+def usb_id(model):
+    return f'USB\\VID_05AC&PID_{model:04X}'
+
+
+def blocked_devices():
+    """{value name: device} in Windows' list of devices not to install."""
+    try:
+        with winreg.OpenKey(BLOCKED[0], BLOCKED[1] + r'\DenyDeviceIDs') as k:
+            return {name: str(device).upper() for name, device, _ in
+                    (winreg.EnumValue(k, i) for i in range(winreg.QueryInfoKey(k)[1]))}
+    except OSError:  # no such policy
+        return {}
+
+
+def globe_keys():
+    """Whether the Globe and Touch ID keys are turned on, by cable too; None if no paired keyboard has them. Pairing
+    again turns them off, so this is always read from Windows, never remembered."""
+    off, on = SWAPS[0]
+    found = [(model, on in data) for model, _, _, _, data in descriptions('CachedServices') if on in data or off in data]
+    listed = blocked_devices().values()
+    return all(swapped and usb_id(model) in listed for model, swapped in found) if found else None
+
+
+def charge_only(ids, on):
+    """Have Windows leave these USB devices alone, or stop doing so. Entries that aren't ours stay."""
+    hive, path = BLOCKED
+    with winreg.CreateKey(hive, path) as k, winreg.CreateKey(hive, path + r'\DenyDeviceIDs') as blocked:
+        listed = blocked_devices()
+        for name, device in list(listed.items()):
+            if device in ids:
+                winreg.DeleteValue(blocked, name)
+                del listed[name]
+        for device in ids if on else ():
+            name = next(str(n) for n in itertools.count(1) if str(n) not in listed)
+            winreg.SetValueEx(blocked, name, 0, winreg.REG_SZ, device)
+            listed[name] = device
+        if on:
+            winreg.SetValueEx(k, 'DenyDeviceIDs', 0, winreg.REG_DWORD, 1)
+        elif not listed:
+            try:
+                winreg.DeleteValue(k, 'DenyDeviceIDs')
+            except FileNotFoundError:
+                pass
+
+
+def charge_only_left():
+    """A keyboard was removed from Bluetooth with its keys on: the cable still only charges it."""
+    return globe_keys() is None and any(usb_id(model) in blocked_devices().values() for model in MODELS)
+
+
+def pnputil(*args):
+    system = ctypes.create_unicode_buffer(260)
+    kernel32.GetSystemDirectoryW(system, 260)  # not %SystemRoot%: this runs as administrator, and a user can set that
+    subprocess.run([os.path.join(system.value, 'pnputil.exe'), *args], timeout=60,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def set_globe_keys(on):
+    """As administrator: swap the cached descriptions, keep the USB cable for charging, and have Windows read the
+    descriptions again; or undo it all."""
+    changed, models = set(), set() if on else set(MODELS)
+    for model, address, path, name, data in list(descriptions('CachedServices', 'DynamicCachedServices')):
+        if any(fn in data for fn in SWAPS[0]):
+            models.add(model)
+        if swap(data, on) != data:
+            with winreg.OpenKey(PAIRED[0], path, 0, winreg.KEY_SET_VALUE) as k:
+                winreg.SetValueEx(k, name, 0, winreg.REG_BINARY, swap(data, on))
+            changed.add(address.upper())
+    cabled = [usb_id(model) for model in sorted(models)]
+    charge_only(cabled, on)
+    keyboards = [rf'BTHENUM\{device}\{instance}' for device in subkeys(winreg.HKEY_LOCAL_MACHINE, DEVICES + r'\BTHENUM')
+                 if device.upper().startswith('{00001124')  # Bluetooth HID
+                 for instance in subkeys(winreg.HKEY_LOCAL_MACHINE, rf'{DEVICES}\BTHENUM\{device}')
+                 if any(address in instance.upper() for address in changed)]
+    installed = [rf'{device}\{instance}' for device in cabled if on
+                 for instance in subkeys(winreg.HKEY_LOCAL_MACHINE, rf'{DEVICES}\{device}')]
+    if keyboards or installed:
+        time.sleep(2)  # battery_loop, in the app that asked for this, closes the keyboard
+    for device in installed:  # set up over USB before the policy, which only stops new ones
+        pnputil('/remove-device', device, '/subtree')
+    for keyboard in keyboards:  # one that is off just reads the new description when it connects
+        pnputil('/restart-device', keyboard)
+    if not on:
+        pnputil('/scan-devices')  # a keyboard on the cable is set up over USB again
+
+
+def ask_admin(on):
+    """Start set_globe_keys as administrator; False if the UAC prompt was declined."""
+    exe, *args = launch()
+    args = ' '.join([f'"{a}"' for a in args] + ['--globe-keys', 'on' if on else 'off'])
+    return shell32.ShellExecuteW(None, 'runas', exe, args, None, 1) > 32
+
+
+asking = threading.Lock()  # one offer at a time: it opens by itself, and from the menu
+
+
+def turn_on_keys(icon):
+    """Offer to turn the two keys on, then do all of it: what Windows needs changed, and starting with Windows."""
+    if not asking.acquire(blocking=False):
+        return
+    try:
+        if dialog('Magic Keyboard Battery', 'Turn on the Globe and Touch ID keys?',
+                  f"Globe: tap for {ACTIONS[settings['globe']][0]}, hold for Fn.\n"
+                  f"Touch ID: {ACTIONS[settings['touch']][0]}. It can't sign you in to Windows.\n"
+                  'You can change both, or turn them off, in the menu.\n\n'
+                  'The keyboard stays on Bluetooth. A USB cable only charges it.\n'
+                  'This app starts with Windows, so the keys keep working.\n\n'
+                  'Windows will ask for permission once.\nThe keyboard disconnects for a few seconds.', 'Turn On'):
+            change_keys(icon, True)
+    finally:
+        asking.release()
+
+
+def change_keys(icon, on):
+    global let_go_until
+    if not ask_admin(on):
+        return
+    let_go_until = time.monotonic() + 8
+    settings['keys_offered'] = not on  # once on, offer again if pairing the keyboard again turns them off
+    save_settings()
+    done = lambda: bool(globe_keys()) is on and not charge_only_left()
+    while time.monotonic() < let_go_until + 30 and not (
+            time.monotonic() > let_go_until and done() and (kbd or not on)):
+        time.sleep(1)  # until it is changed, and the keyboard is back
+    if not done():
+        settings['keys_offered'] = True  # it failed: don't keep asking
+        save_settings()
+        icon.notify('Try again from the menu.', "Globe and Touch ID Keys Couldn't Be Turned " + ('On' if on else 'Off'))
+    elif not on:
+        icon.notify('The keyboard works over a USB cable again.', 'Globe and Touch ID Keys Are Off')
+    else:
+        try:
+            autostart(True)
+        except OSError:  # the keys work; Start with Windows in the menu shows that it is off
+            pass
+        if kbd:
+            icon.notify(f"Tap Globe for {ACTIONS[settings['globe']][0]}. To change either key, click this icon.",
+                        'Globe and Touch ID Keys Are On')
+        else:
+            icon.notify('Unplug the cable and plug it back in, or turn the keyboard off and on.', 'One Last Step')
 
 
 # --- keys ------------------------------------------------------------------------------------
-# shortcut: the real fn key and the Touch ID key are invisible to apps on Windows (keyboard report
-# owned by the OS), so Right Option stands in for fn; write a signed filter driver only if fn combos top the requests.
 # shortcut: Right Option as fn breaks AltGr layouts, turn "Use Right Option as Fn" off on those; default it
 # off for AltGr layouts (GetKeyboardLayout) once an AltGr typist reports it.
 # shortcut: a low-level hook can't tell keyboards apart, so a laptop keyboard gets the same remaps
@@ -418,8 +669,11 @@ VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, V
 VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU = range(0xA0, 0xA6)
 VK_VOLUME_MUTE, VK_VOLUME_DOWN, VK_VOLUME_UP, VK_NEXT_TRACK, VK_PREV_TRACK = range(0xAD, 0xB2)
 VK_PLAY_PAUSE = 0xB3
-# decide() results that aren't keys: lock the PC (Windows ignores Win+L when the Win key is injected), dim, brighten
-LOCK, DIM, BRIGHTEN = -1, -2, -3
+VK_SPACE, VK_OEM_PERIOD = 0x20, 0xBE
+VK_TOUCH, VK_GLOBE = 0x86, 0x87  # F23, F24: what the two keys send once turned on (SWAPS)
+# decide() results that aren't keys: lock the PC (Windows ignores Win+L when the Win key is injected), dim, brighten,
+# open the browser; TAP: the Globe key is down and nothing else was pressed, so letting go is a tap
+LOCK, DIM, BRIGHTEN, BROWSER, TAP = -1, -2, -3, -4, -5
 MASK = 0xE8  # unassigned; tapped before an injected Win or Alt is let go alone, so Start or the menu bar stays shut
 
 MODS = {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN}
@@ -460,6 +714,16 @@ def tap(keys):
     return tuple((k, True) for k in keys) + tuple((k, False) for k in reversed(keys))
 
 
+ACTIONS = {  # the choices for the Globe and Touch ID keys: (label, what decide() returns)
+    'emoji': ('Emoji Panel', tap((VK_LWIN, VK_OEM_PERIOD))),
+    'browser': ('Web Browser', BROWSER),
+    'language': ('Next Input Language', tap((VK_LWIN, VK_SPACE))),
+    'dictation': ('Voice Typing', tap((VK_LWIN, VK_H))),
+    'screenshot': ('Screenshot', tap((VK_LWIN, VK_LSHIFT, VK_S))),
+    'lock': ('Lock PC', LOCK),
+    'none': ('Do Nothing', 0)}
+
+
 def hand_off(held, key, to):
     """A held modifier sends `to` from now until let go; the mask keeps the Win or Alt it sent from acting alone."""
     was, held[key] = held[key], to
@@ -468,18 +732,32 @@ def hand_off(held, key, to):
 
 def decide(vk, down, held, s):
     """What to send for a physical key event: vk passes it through, 0 swallows it, another key is sent in
-    its place, a tuple of (key, down) events is sent instead, LOCK / DIM / BRIGHTEN act.
+    its place, a tuple of (key, down) events is sent instead, LOCK / DIM / BRIGHTEN / BROWSER act.
     held maps each key that is down to what it sends now (0: nothing), so a release lets go of just that."""
     if vk in held:
-        return held[vk] if down else held.pop(vk)
+        if down:
+            if vk == VK_GLOBE:
+                held[vk] = 0  # it repeats, so it is being held: not a tap
+            return held[vk]
+        out = held.pop(vk)
+        return (0 if MODS & held.keys() else ACTIONS[s['globe']][1]) if out == TAP else out
     if not down:
         return vk  # pressed before we started, or already flushed by release_all
+    if vk == VK_GLOBE:
+        held[vk] = TAP
+        return 0
+    globe = VK_GLOBE in held
+    if globe:
+        held[VK_GLOBE] = 0  # used as Fn: letting go does nothing
+    if vk == VK_TOUCH:  # once per press
+        held[vk] = 0
+        return ACTIONS[s['touch']][1]
     # Command in Mac Shortcuts: sending Ctrl, or 0 while Ctrl is let go for Command+Left / Right
     cmd = next((k for k in (VK_LWIN, VK_RWIN) if held.get(k) in (VK_LCONTROL, VK_RCONTROL, 0)), None)
     if (vk == VK_L and any(out in (VK_LWIN, VK_RWIN) and out != k for k, out in held.items())
             or vk == VK_Q and cmd and held.get(VK_LCONTROL) == VK_LWIN):  # Control+Command+Q, as on a Mac
         return LOCK
-    fn = held.get(VK_RMENU) == 0 and vk in FN_LAYER
+    fn = (globe or held.get(VK_RMENU) == 0) and vk in FN_LAYER
     pre = ()
     if cmd and vk in MAC_ENDS and not fn:
         if held[cmd]:
@@ -506,7 +784,8 @@ def decide(vk, down, held, s):
         out = FN_LAYER[vk]
     elif cmd and vk in MAC_TOPS:
         out = MAC_TOPS[vk]
-    elif s['media'] and vk in TOP_ROW and not MODS & held.keys():  # fn counts as a modifier: fn+F8 = F8
+    elif s['media'] != globe and vk in TOP_ROW and not MODS & held.keys():  # Globe swaps F8 and play, as on a Mac;
+        # Right Option as Fn counts as a modifier: with it, F8 is F8
         out = TOP_ROW[vk]
         if isinstance(out, tuple):  # a Windows shortcut, typed once on the press; repeats and release do nothing
             held[vk] = 0
@@ -560,6 +839,9 @@ user32.MapVirtualKeyW.restype = W.UINT
 user32.LockWorkStation.restype = W.BOOL
 user32.GetForegroundWindow.restype = W.HWND
 user32.GetClassNameW.argtypes = (W.HWND, W.LPWSTR, ctypes.c_int)
+shell32 = ctypes.WinDLL('shell32')
+shell32.ShellExecuteW.argtypes = (W.HWND, W.LPCWSTR, W.LPCWSTR, W.LPCWSTR, W.LPCWSTR, ctypes.c_int)
+shell32.ShellExecuteW.restype = ctypes.c_ssize_t
 user32.MessageBoxW.argtypes = (W.HWND, W.LPCWSTR, W.LPCWSTR, W.UINT)
 user32.FindWindowW.argtypes = (W.LPCWSTR, W.LPCWSTR)
 user32.FindWindowW.restype = W.HWND
@@ -682,9 +964,16 @@ def brightness_loop():  # off the hook's thread: Windows drops a keyboard hook t
         brighten(step)
 
 
+def open_browser():
+    """The default browser. Its media key (VK_BROWSER_HOME) does nothing on PCs with no app assigned to it."""
+    exe, size = ctypes.create_unicode_buffer(1024), W.DWORD(1024)
+    if not ctypes.windll.shlwapi.AssocQueryStringW(0, 2, 'https', 'open', exe, ctypes.byref(size)):  # its executable
+        os.startfile(exe.value)
+
+
 @HOOKPROC
 def hook(code, wparam, lparam):
-    if code == 0 and kbd:
+    if code == 0 and (kbd or cabled):
         k = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
         if not k.flags & LLKHF_INJECTED:  # our own SendInput, and other remappers', pass untouched
             down = wparam in (WM_KEYDOWN, WM_SYSKEYDOWN)
@@ -697,6 +986,8 @@ def hook(code, wparam, lparam):
                 elif out in (DIM, BRIGHTEN):
                     if down:  # holding the key keeps going, as on a Mac
                         steps.put(10 if out == BRIGHTEN else -10)
+                elif out == BROWSER:
+                    threading.Thread(target=open_browser, daemon=True).start()
                 elif isinstance(out, tuple):
                     for vk, d in out:
                         send(vk, d)
@@ -724,7 +1015,7 @@ def selftest():
     assert not low_alert(90, False, w) and low_alert(20, False, w)  # charged unseen, from a wall plug: re-armed
     assert not low_alert(19, False, w, 30) and low_alert(10, False, w, 30)  # raised to 30% after the 20% alert
 
-    s, h = dict(command='alt', media=True, fn=True), {}
+    s, h = dict(command='alt', media=True, fn=True, globe='emoji', touch='lock'), {}
 
     def keys(*events):  # +vk = press, -vk = release
         return [decide(abs(e), e > 0, h, s) for e in events]
@@ -750,6 +1041,20 @@ def selftest():
     assert keys(VK_LCONTROL, VK_F3, -VK_F3, -VK_LCONTROL) == [VK_LCONTROL, VK_F3, VK_F3, VK_LCONTROL]
     assert keys(VK_RMENU, VK_F5, -VK_F5, -VK_RMENU) == [0, VK_F5, VK_F5, 0]  # fn+F5 refreshes
     assert keys(VK_F1, VK_F1, -VK_F1, VK_F2, -VK_F2) == [DIM, DIM, DIM, BRIGHTEN, BRIGHTEN] and not h
+    emoji = ((VK_LWIN, True), (VK_OEM_PERIOD, True), (VK_OEM_PERIOD, False), (VK_LWIN, False))
+    assert keys(VK_GLOBE, -VK_GLOBE) == [0, emoji] and not h  # tapped
+    assert keys(VK_GLOBE, VK_GLOBE, -VK_GLOBE) == [0, 0, 0] and not h  # held, then let go: nothing
+    assert keys(VK_GLOBE, VK_BACK, -VK_BACK, VK_LEFT, -VK_GLOBE, -VK_LEFT) == [0, VK_DELETE, VK_DELETE, VK_HOME, 0, VK_HOME]
+    assert keys(VK_GLOBE, VK_F5, -VK_F5, -VK_GLOBE) == [0, VK_F5, VK_F5, 0] and not h  # as Fn, even with F1-F12 special
+    assert keys(VK_GLOBE, VK_C, -VK_C, -VK_GLOBE) == [0, VK_C, VK_C, 0]
+    assert keys(VK_LSHIFT, VK_GLOBE, -VK_GLOBE, -VK_LSHIFT) == [VK_LSHIFT, 0, 0, VK_LSHIFT] and not h
+    assert keys(VK_TOUCH, VK_TOUCH, -VK_TOUCH) == [LOCK, 0, 0] and not h  # once per press
+    for s['globe'], (_, does) in ACTIONS.items():
+        s['touch'] = s['globe']
+        assert keys(VK_GLOBE, -VK_GLOBE, VK_TOUCH, -VK_TOUCH) == [0, does, does, 0] and not h, s['globe']
+    s.update(media=False, fn=False)
+    assert keys(VK_GLOBE, VK_F8, -VK_F8, VK_UP, -VK_UP, -VK_GLOBE) == [0, VK_PLAY_PAUSE, VK_PLAY_PAUSE, VK_PRIOR, VK_PRIOR, 0]
+    s.update(media=True, fn=True)
     s['command'] = 'ctrl'  # Mac shortcuts: Command+C copies, Command+Tab holds Alt until Command is let go
     switch = ((VK_LCONTROL, False), (VK_LMENU, True), (VK_TAB, True))
     assert keys(VK_LWIN, VK_C, -VK_C, VK_TAB, -VK_TAB, VK_TAB, -VK_TAB, -VK_LWIN) == \
@@ -863,8 +1168,60 @@ def selftest():
         for key in (RUN, APPROVED, test_key):
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
         globals()['RUN'], globals()['APPROVED'] = real_keys
+    # the report description a Touch ID keyboard (0x0321) gives Windows, from "keys" to "end of the keys' collection"
+    usb_c = bytes.fromhex('05010906a101850105071500250119e029e7750195088102950575010508190129059102950175039103'
+                          '9508750115002501' '0600ff09038103' '95067508150025650507190029658100' '9501750115002501'
+                          '050c090081019501' '7501' '0601ff09038102' '050c0940950175018102' '950175058103c0')
+    lightning = bytes.fromhex('05010906a1010601ff09038102050c09009501750181010a9e01c0')  # 0x029C's part of it
+    for data, f23 in ((usb_c, '0972'), (lightning, '0a7200')):
+        on = swap(data, True)
+        assert len(on) == len(data) and bytes.fromhex(f23) in on
+        assert SWAPS[0][1] in on and SWAPS[0][0] not in on and swap(on, True) == on and swap(on, False) == data
+    assert swap(usb_c * 2, True) == usb_c * 2 and swap(b'AirPods', True) == b'AirPods' and swap(usb_c, False) == usb_c
+    real_paired, real_blocked, real_pnputil, ran = PAIRED, BLOCKED, pnputil, []
+    try:  # turning them on and off, on a made-up paired keyboard; nothing is restarted: no device has its address
+        globals()['PAIRED'] = winreg.HKEY_CURRENT_USER, r'Software\MagicKeyboardSelftest\Devices'
+        globals()['BLOCKED'] = winreg.HKEY_CURRENT_USER, r'Software\MagicKeyboardSelftest\Policy'
+        globals()['pnputil'] = lambda *args: ran.append(args[0])  # never this PC's devices
+        assert globe_keys() is None
+        with winreg.CreateKey(BLOCKED[0], BLOCKED[1] + r'\DenyDeviceIDs') as k:
+            winreg.SetValueEx(k, '1', 0, winreg.REG_SZ, 'SOMEONE\\ELSES')
+        for address, vid, data in (('nokeyboard1', 0x4C, usb_c), ('nokeyboard2', 0x46, usb_c), ('nokeyboard3', 0x4C, b'x')):
+            with winreg.CreateKey(PAIRED[0], rf'{PAIRED[1]}\{address}') as k:
+                winreg.SetValueEx(k, 'VID', 0, winreg.REG_DWORD, vid)
+                winreg.SetValueEx(k, 'PID', 0, winreg.REG_DWORD, 0x0322)
+            with winreg.CreateKey(PAIRED[0], rf'{PAIRED[1]}\{address}\CachedServices') as k:
+                winreg.SetValueEx(k, '00010000', 0, winreg.REG_BINARY, data)
+        stored = lambda: [data for *_, data in descriptions('CachedServices')]
+        blocked = lambda: list(blocked_devices().values())
+        assert globe_keys() is False
+        set_globe_keys(True), set_globe_keys(True)  # twice: listed once
+        assert blocked() == ['SOMEONE\\ELSES', r'USB\VID_05AC&PID_0322']
+        assert globe_keys() is True and stored() == [swap(usb_c, True), b'x']  # only Apple's, only the keyboard
+        charge_only(blocked()[1:], False)
+        assert globe_keys() is False  # the keys work, but not by cable: the menu offers to turn them on again
+        set_globe_keys(True)
+        for address in subkeys(*PAIRED):  # removed from Bluetooth with the keys on: the menu can still undo the policy
+            winreg.DeleteKey(PAIRED[0], rf'{PAIRED[1]}\{address}\CachedServices')
+        assert globe_keys() is None and charge_only_left()
+        set_globe_keys(False)
+        assert not charge_only_left() and blocked() == ['SOMEONE\\ELSES']
+        with winreg.CreateKey(PAIRED[0], rf'{PAIRED[1]}\nokeyboard1\CachedServices') as k:
+            winreg.SetValueEx(k, '00010000', 0, winreg.REG_BINARY, usb_c)
+        set_globe_keys(True), set_globe_keys(False)
+        assert globe_keys() is False and stored() == [usb_c]
+        assert blocked() == ['SOMEONE\\ELSES'] and set(ran) == {'/scan-devices'}
+    finally:
+        for address in subkeys(*PAIRED):
+            for cache in subkeys(PAIRED[0], rf'{PAIRED[1]}\{address}'):
+                winreg.DeleteKey(PAIRED[0], rf'{PAIRED[1]}\{address}\{cache}')
+            winreg.DeleteKey(PAIRED[0], rf'{PAIRED[1]}\{address}')
+        for key in (BLOCKED[1] + r'\DenyDeviceIDs', BLOCKED[1], PAIRED[1], r'Software\MagicKeyboardSelftest'):
+            winreg.DeleteKey(PAIRED[0], key)
+        globals()['PAIRED'], globals()['BLOCKED'], globals()['pnputil'] = real_paired, real_blocked, real_pnputil
     real_save, real_hist, saved_hist = globals()['save_settings'], globals()['save_history'], list(history)
     globals()['save_settings'] = globals()['save_history'] = lambda: None  # never touch the real files
+    real_keys_on, globals()['globe_keys'] = globals()['globe_keys'], lambda: None  # not this PC's keyboard
     try:  # one notification per reading: low battery before the first-run hint, which waits for a quiet reading
         for st in ((15, False), (99, True), (100, True)):
             show(Icon, st, 'K')
@@ -873,10 +1230,20 @@ def selftest():
         show(Icon, None, None)
         show(Icon, (50, False), 'K')
         assert Icon.notes[2:] == ['Battery Level Is in the Taskbar'] and settings['hinted']
+        real_turn_on, offers = globals()['turn_on_keys'], queue.SimpleQueue()
+        globals()['globe_keys'], globals()['turn_on_keys'] = lambda: False, offers.put
+        show(Icon, (49, False), 'K'), show(Icon, (48, False), 'K')
+        assert offers.get(timeout=5) is Icon and offers.empty() and settings['keys_offered']  # by itself, once
+        globals()['turn_on_keys'] = real_turn_on
+        show(Icon, None, CABLE)
+        assert cabled and not kbd and status == 'Connected by Cable'  # the key fixes run
+        show(Icon, None, None)
+        assert not cabled
     finally:
-        assert history[-1][1:] == [50, False] and len(history) == 4  # one entry per changed reading, none for the dash
+        assert history[-1][1:] == [48, False] and len(history) == 6  # one entry per changed reading, none for the dash
         globals()['save_settings'], globals()['save_history'] = real_save, real_hist
         history[:] = saved_hist
+        globals()['globe_keys'] = real_keys_on
     for n in (16, 20, 32):  # the tray's sizes at 100%, 125% and 200%
         for light in (False, True):
             for st in (None, (5, False), (42, False), (100, False), (42, True), (5, True)):
@@ -891,7 +1258,9 @@ def selftest():
     for st in ((5, False), None, (5, True)):
         assert colours(render(st, False, desert, 20)) == {desert}, st
     for mode, media, fn in itertools.product(MODES, (False, True), (False, True)):
-        title, now, other = guide({'command': mode, 'media': media, 'fn': fn})
+        s = {'command': mode, 'media': media, 'fn': fn, 'globe': 'browser', 'touch': 'lock'}
+        title, now, other = guide(s)
+        assert 'Globe' not in now + other and all(t in guide(s, True)[1] for t in ('Tap: Web Browser.', 'Press: Lock PC.'))
         assert title == f'Command Key: {MODES[mode][0]}' and MODES[mode][1] in now, mode
         assert all(f'Command Key: {label}' in other for m, (label, _, _) in MODES.items() if m != mode)
         assert ('Special Keys' in now) == media and ('Special Keys' in other) != media
@@ -906,6 +1275,10 @@ def selftest():
         assert all(find_keyboard([dev(pid, vid=v)]) for v in APPLE), hex(pid)  # over Bluetooth and over USB
     assert not any(find_keyboard([d]) for d in (dev(0x0265, 'Magic Trackpad 2'), dev(0x0267, page=0x0C), dev(0x0267, use=1),
                                                   dev(0x0267, vid=0x046D), dev(0x0267, name=None)))
+    usb = dev(0x0321, 'Keyboard / Boot', 0x05AC, 1, 6)
+    assert by_cable([usb]) and not find_keyboard([usb])
+    assert not by_cable([dev(0x0321, page=1, use=6), dev(0x0274, 'Apple Internal Keyboard / Trackpad', 0x05AC, 1, 6),
+                         dev(0x0265, 'Magic Trackpad', 0x05AC, 1, 6), dev(0x0321, None, 0x05AC, 1, 6)])
     opened, real = [], (pystray.Icon._on_notify, globals()['clicked_icon'])
     try:  # a click on the icon while its menu is open closes the menu; the click after that opens it again
 
@@ -958,6 +1331,9 @@ class Tray(pystray.Icon):
 def main():
     if '--selftest' in sys.argv:
         return selftest()
+    if '--globe-keys' in sys.argv:  # on / off, asking for administrator first if need be
+        on = sys.argv[-1] != 'off'
+        return set_globe_keys(on) if shell32.IsUserAnAdmin() else ask_admin(on)
     try:  # sharp menu, Key Guide and icon at 125% and up; unaware, Windows stretches them like a photo
         user32.SetProcessDpiAwarenessContext(W.HANDLE(-4))  # PER_MONITOR_AWARE_V2, before any window
     except AttributeError:  # before Windows 10 1703: stretched, as before
@@ -983,6 +1359,17 @@ def main():
     if not user32.SetWindowsHookExW(13, hook, kernel32.GetModuleHandleW(None), 0):  # WH_KEYBOARD_LL
         raise ctypes.WinError(ctypes.get_last_error())
     user32.SetWinEventHook(0x20, 0x20, None, desktop_switched, 0, 0, 0)  # EVENT_SYSTEM_DESKTOPSWITCH, this thread's loop
+
+    def key_menu(key):  # the Globe and Touch ID keys: the same choices, and the way back
+        return pystray.Menu(*(
+            pystray.MenuItem(label, toggle(key, value), radio=True,
+                             checked=lambda item, value=value: settings[key] == value)
+            for value, (label, _) in ACTIONS.items()), pystray.Menu.SEPARATOR, turn_off())
+
+    def turn_off(**when):
+        return pystray.MenuItem('Turn O&ff Globe and Touch ID Keys…', lambda icon, item: threading.Thread(
+            target=change_keys, args=(icon, False), daemon=True).start(), **when)
+
     menu = pystray.Menu(
         pystray.MenuItem(lambda item: status, None, default=True),  # a bold header: status, not a command
         pystray.MenuItem(lambda item: eta, None, visible=lambda item: bool(eta)),  # not disabled: that grey is 2.7:1
@@ -991,6 +1378,11 @@ def main():
             pystray.MenuItem(label, toggle('command', value), radio=True,
                              checked=lambda item, value=value: settings['command'] == value)
             for value, (label, _, _) in MODES.items()))),
+        pystray.MenuItem('Turn On &Globe and Touch ID Keys…', lambda icon, item: threading.Thread(
+            target=turn_on_keys, args=(icon,), daemon=True).start(), visible=lambda item: globe_keys() is False),
+        turn_off(visible=lambda item: charge_only_left()),  # else the only way back would be pairing it again
+        pystray.MenuItem('&Globe Key', key_menu('globe'), visible=lambda item: bool(globe_keys())),
+        pystray.MenuItem('Touch &ID Key', key_menu('touch'), visible=lambda item: bool(globe_keys())),
         pystray.MenuItem('Use F1–F12 as Special Keys', toggle('media'), checked=lambda item: settings['media']),
         pystray.MenuItem('Use Right &Option as Fn', toggle('fn'),  # &: its own access key, not U again
                          checked=lambda item: settings['fn']),

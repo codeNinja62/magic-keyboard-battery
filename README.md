@@ -1,120 +1,225 @@
+<div align="center">
+
+<img src="docs/icon.png" width="96" alt="">
+
 # Magic Keyboard Battery
 
-[![CI](https://github.com/codeNinja62/magic-keyboard-battery/actions/workflows/ci.yml/badge.svg)](https://github.com/codeNinja62/magic-keyboard-battery/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/codeNinja62/magic-keyboard-battery)](https://github.com/codeNinja62/magic-keyboard-battery/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+**Your Mac keyboard, at home on Windows.**
 
-Battery level and charging status for Apple's **Magic Keyboard with Touch ID** on Windows, right in the
-taskbar, plus the key fixes that make a Mac keyboard comfortable on a PC. Free, no account, no internet.
+See its battery in the taskbar. Use its Globe and Touch ID keys. Keep your Mac shortcuts.<br>
+Free and open source. No account, no driver, no internet connection.
 
-![The tray icon on a dark and a light taskbar: 92 percent with a bolt while charging, 42 percent, 15 percent in red, and a dash when the keyboard is not connected](docs/icons.png)
+**[Download for Windows](https://github.com/codeNinja62/magic-keyboard-battery/releases/latest/download/MagicKeyboardBattery.exe)** · [What's new](CHANGELOG.md) · [Report a problem](https://github.com/codeNinja62/magic-keyboard-battery/issues/new/choose)
 
-## Download
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.png">
+  <img src="docs/hero-light.png" width="800" alt="The corner of the Windows taskbar: the app's icon shows 92 with a charging bolt, next to the clock.">
+</picture>
 
-1. Get `MagicKeyboardBattery.exe` from the [latest release](https://github.com/codeNinja62/magic-keyboard-battery/releases/latest).
-2. Run it. The exe isn't code-signed, so Windows SmartScreen may warn on first run: choose **More info → Run anyway**.
-   The release notes list its SHA256 if you want to check the file.
-3. If the icon lands under **Show hidden icons (^)**, drag it onto the taskbar to keep it in view.
+</div>
 
-No Python needed. Windows 11; Windows 10 is untested.
+## Get started
 
-## What it shows
+1. **[Download the app](https://github.com/codeNinja62/magic-keyboard-battery/releases/latest/download/MagicKeyboardBattery.exe)** and open it. There is nothing to install.
+2. Choose **Turn On** when it offers the Globe and Touch ID keys, and approve the Windows prompt.
 
-- The battery percentage in the tray, drawn sharp at the tray's own size, with a bolt beside it while charging.
-  Red at 20% or less on battery, and a dash while the keyboard is off or asleep. Hover for details.
-- How long the battery should last, or how long until it's full, once the level has moved a few points.
-- Notifications at 20% and 10% (or 30% and 10%, only 10%, or never: **Low Battery Alerts** in the menu), and when a
-  charge finishes.
-- Contrast themes are respected: the icon uses the theme's text colour.
+That's all. Your battery level is in the taskbar, and the keys work.
 
-## The menu
+<img src="docs/setup.png" width="476" alt="The app's first question: Turn on the Globe and Touch ID keys? It explains what each key will do, that a USB cable will only charge the keyboard, and that Windows will ask for permission once.">
 
-Click the icon (left or right) to open the menu; click it again to close it. Every item has a keyboard access key.
+> [!NOTE]
+> The app isn't code-signed yet, so Windows may say it protected your PC. Choose **More info**, then **Run anyway**.
+> You can [check that the file is genuine](#check-your-download) first.
+>
+> Can't see the icon? Choose **Show hidden icons (^)** and drag it onto the taskbar.
 
-![The menu: Battery 92%, About 7 weeks left, Command Key submenu, Use F1–F12 as Special Keys, Use Right Option as Fn, Key Guide, Low Battery Alerts submenu, Bluetooth Settings, Start with Windows, Quit](docs/menu.png)
+## Battery at a glance
 
-## The keys
+The number is the battery level. The bolt means it's charging. Red means 20% or less.
 
-Choose how the Command key behaves from **Command Key** in the menu:
+![The icon on a dark and a light taskbar: 92 with a bolt while charging, 42, 15 in red, and a dash when the keyboard isn't connected.](docs/icons.png)
 
-| Mode | What it does |
-| --- | --- |
-| **Alt (Windows Layout)**, the default | Command is Alt, Option is the Windows key, as on a PC keyboard. |
-| **Ctrl (Mac Shortcuts)** | Command+C, V, Z, W and the rest work as on a Mac. Command+Tab switches apps, Command+Q quits. Command+Left / Right go to the start / end of the line, Command+Up / Down to the top / bottom. Option+Left / Right and Option+Delete work a word at a time. Control is the Windows key; Control+Tab is the next tab. |
-| **Windows (No Change)** | Every key does what Windows says it does. |
+- **Know how long it will last.** After the level has moved a few points, you also see the time left, or the time to full.
+- **Get a reminder before it runs out**, at 20% and 10% or the levels you choose, and another when it's full.
+- **Read it anywhere.** The icon is drawn for your display's exact scale, and follows light, dark and contrast themes.
 
-**Use F1–F12 as Special Keys:** F1 F2 brightness (laptop screens), F3 Task View, F4 Search, F5 Voice Typing,
-F6 Notifications, F7–F9 media, F10 mute, F11 F12 volume. Right Option+F-key types the plain F-key (F5 to refresh).
+## Every key does something
 
-**Use Right Option as Fn:** Right Option+Delete is forward delete; Right Option+arrows are Home, End, Page Up and
-Page Down. Turn it off if you type with AltGr.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/keys-dark.png">
+  <img src="docs/keys-light.png" width="800" alt="Three keys. Globe: emoji panel, or hold it for Fn. Command: Alt or Ctrl, your choice. Touch ID: lock the PC, or six other actions.">
+</picture>
 
-**Lock the PC:** Option+L (Windows Layout), Control+L (Mac Shortcuts), Command+L (No Change).
+Windows ignores the Globe and Touch ID keys. This app turns them on, and they keep working while the keyboard charges.
 
-**Key Guide** in the menu shows the keys as you've set them, with the other settings under **Other Settings**.
-
-<img src="docs/key-guide.png" width="570" alt="The Key Guide: Command Key: Alt (Windows Layout) as the heading, the keys in use below it, and Other Settings collapsed">
-
-## Supported keyboards
-
-| Keyboard | Bluetooth | USB cable |
+| Key | What it does | Change it to |
 | --- | --- | --- |
-| Magic Keyboard with Touch ID | Tested | Expected |
-| Magic Keyboard, Magic Keyboard with Numeric Keypad, Touch ID and Numeric Keypad (all generations) | Expected | Expected |
+| **Globe**, tapped | Opens the emoji panel | Web browser, next input language, voice typing, screenshot, lock the PC, or nothing |
+| **Globe**, held | Acts as Fn: forward delete, Home, End, Page Up, Page Down, and plain F1–F12 | |
+| **Touch ID** | Locks the PC | Any of the same actions |
 
-"Expected" means it should be found by the rule below, but nobody has confirmed it on that model yet. If you have
-one, a [Keyboard report](https://github.com/codeNinja62/magic-keyboard-battery/issues/new/choose) takes a minute and
-turns it into "Tested". Magic Trackpad and Magic Mouse are not supported.
+### Command, your way
 
-**How a keyboard is recognised.** Not from a list of model IDs, which goes stale with every new model. The app
-accepts any device from Apple's Bluetooth or USB vendor ID that has the battery collection (`0xFF00`/`0x14`) and
-"Keyboard" in its name. Trackpads and mice carry the same collection, so the name is what tells them apart. Other
-open-source battery tools match fixed product IDs, so each new model needs a code change.
+Choose **Command Key** in the menu.
 
-## Known limits
+| Setting | Best if you |
+| --- | --- |
+| **Alt (Windows Layout)** | Want the keys where a PC keyboard has them. This is how it starts. |
+| **Ctrl (Mac Shortcuts)** | Think in Mac: Command+C, V, Z, Tab and Q, Command with the arrows, and Option to move by word. |
+| **Windows (No Change)** | Want Windows' own behaviour. |
 
-- **The fn and Touch ID keys do nothing.** Windows keeps that part of the keyboard to itself, so no app can see
-  them; Right Option stands in for fn. A real fn key would need a signed driver.
-- **AltGr layouts:** Right Option as Fn takes over AltGr. Turn it off in the menu if you type with AltGr.
-- **Every keyboard is remapped** while this one is connected, including a laptop's built-in keyboard.
-- **Administrator windows** (Task Manager, an elevated terminal) get the keys unchanged: Windows keeps ordinary apps
-  from acting on them.
-- **Brightness keys** work on a laptop's own screen only, not external monitors.
-- **"Fully Charged"** is inferred when the level reaches 100% on the cable; the keyboard's own full-charge flag
-  isn't decoded yet.
-- **Unsigned exe:** SmartScreen warns once, and some antivirus tools flag PyInstaller apps. Building it yourself
-  from source (below) avoids both.
-- **Tested on** one Magic Keyboard with Touch ID over Bluetooth, on Windows 11 (build 26100). Other Apple
-  keyboards and USB connections should be detected but are untested. Reports welcome in Issues.
+### Everything is in one menu
 
-## Privacy
+<img src="docs/menu.png" width="334" alt="The menu: Battery 92%, About 7 weeks left, Command Key, Globe Key, Touch ID Key, Use F1–F12 as Special Keys, Use Right Option as Fn, Key Guide, Low Battery Alerts, Bluetooth Settings, Start with Windows, Quit.">
 
-It makes no network connections and collects nothing. It reads the battery from the keyboard over HID and, to
-remap keys, uses a standard low-level keyboard hook: it sees key presses only to swap them, and stores none of
-them. `%APPDATA%\MagicKeyboard` holds two files: `settings.json`, and `history.json` with the last 400 battery
-readings (time, percent, charging or not) for the time estimate. **Start with Windows** adds a `MagicKeyboard`
-value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. The whole app is one file,
-[`batt.pyw`](batt.pyw), so you can read exactly what it does.
+Click the icon to open it. **Key Guide** always shows what your keys do right now.
 
-**Uninstall:** turn off Start with Windows, quit from the menu, then delete the exe and
-`%APPDATA%\MagicKeyboard`.
+<details>
+<summary><b>All keys and shortcuts</b></summary>
 
-## Run or build from source
+<br>
+
+| Keys | What they do |
+| --- | --- |
+| F1, F2 | Screen brightness, on laptops |
+| F3 | Task View |
+| F4 | Search |
+| F5 | Voice typing |
+| F6 | Notifications |
+| F7, F8, F9 | Previous, play or pause, next |
+| F10, F11, F12 | Mute, volume down, volume up |
+| Globe+F1–F12, or Right Option+F1–F12 | The plain F-key, such as F5 to refresh |
+| Right Option+Delete, or +arrows | Forward delete; Home, End, Page Up, Page Down |
+| Option+L, Control+L or Command+L | Lock the PC, in the Alt, Ctrl and Windows settings |
+
+With **Ctrl (Mac Shortcuts)**:
+
+| Keys | What they do |
+| --- | --- |
+| Command+C, V, X, Z, A, S, W and so on | As on a Mac |
+| Command+Tab | Switch apps |
+| Command+Q | Quit the app |
+| Command+Left, Right | Start or end of the line |
+| Command+Up, Down | Top or bottom |
+| Option+Left, Right, Delete | A word at a time |
+| Control | The Windows key |
+| Control+Tab | Next tab |
+| Control+Command+Q | Lock the PC |
+
+<img src="docs/key-guide.png" width="640" alt="The Key Guide: the Command Key setting as its heading, then what the Globe, Touch ID, F1–F12 and Right Option keys do.">
+
+</details>
+
+## Good to know
+
+- **Touch ID can't sign you in.** The key works; its fingerprint reader works only with a Mac.
+- **Keep Bluetooth on.** With the Globe and Touch ID keys on, a USB cable charges the keyboard but doesn't connect it. To
+  type by cable instead, choose **Turn Off Globe and Touch ID Keys…** in the Globe Key menu.
+- **Paired the keyboard again?** Windows forgets the two keys, so the app offers to turn them back on.
+- **Type with AltGr?** Turn off **Use Right Option as Fn** in the menu.
+- **Using a laptop?** Its built-in keyboard follows the same settings while the Magic Keyboard is connected.
+- **In administrator windows**, such as Task Manager, keys keep their Windows behaviour.
+
+### Keyboards
+
+| Keyboard | Status |
+| --- | --- |
+| Magic Keyboard with Touch ID (USB-C) | Tested on Windows 11 |
+| Other Magic Keyboards, with or without Touch ID or a numeric keypad | Should work, not yet confirmed |
+
+Have one of the others? [Tell us how it goes](https://github.com/codeNinja62/magic-keyboard-battery/issues/new?template=keyboard_report.yml). It takes a minute.
+Windows 10 is untested.
+
+## Private by design
+
+The app never connects to the internet. It sees key presses only to change what they do, and never saves them.
+
+<details>
+<summary><b>Everything it stores or changes on your PC</b></summary>
+
+<br>
+
+| What | Where |
+| --- | --- |
+| Your settings, and the last 400 battery readings for the time estimate | `%APPDATA%\MagicKeyboard` |
+| **Start with Windows** | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
+| Globe and Touch ID keys: a few bytes of Windows' saved description of the keyboard | `HKLM\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices` |
+| Globe and Touch ID keys: this keyboard model, on the list of USB devices Windows doesn't install | `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions` |
+
+The last two need administrator permission, which the app asks for only then. Turning the keys off undoes both.
+The whole app is one file, [`batt.pyw`](batt.pyw), so you can read exactly what it does.
+
+</details>
+
+<details>
+<summary><b>Remove the app</b></summary>
+
+<br>
+
+1. In the **Globe Key** menu, choose **Turn Off Globe and Touch ID Keys…**, if they're on.
+2. Turn off **Start with Windows**, then choose **Quit**.
+3. Delete `MagicKeyboardBattery.exe` and the folder `%APPDATA%\MagicKeyboard`.
+
+</details>
+
+<details>
+<summary><b id="check-your-download">Check your download</b></summary>
+
+<br>
+
+GitHub builds every release from this repository and signs a record of it. With the [GitHub CLI](https://cli.github.com):
+
+```powershell
+gh attestation verify MagicKeyboardBattery.exe --repo codeNinja62/magic-keyboard-battery
+```
+
+Each release also lists the file's SHA256. Some antivirus apps flag anything built with PyInstaller; if yours does, you can
+build the app yourself, below.
+
+</details>
+
+## For developers
+
+You need Python 3.11 or newer, on Windows.
 
 ```powershell
 pip install -r requirements.txt
 pythonw batt.pyw              # run it
-python batt.pyw --selftest    # check the key logic without the keyboard
-python build.py               # make dist\MagicKeyboardBattery.exe (runs the selftest first)
+python batt.pyw --selftest    # test it, no keyboard needed
+python build.py               # build dist\MagicKeyboardBattery.exe
 ```
 
-## How it works
+<details>
+<summary><b>How it works</b></summary>
 
-The keyboard reports its battery in a vendor HID collection (usage page `0xFF00`, usage `0x14`): input report
-`0x90` is `[0x90, flags, percent]`, and bit 1 of `flags` is set while charging. The key fixes are a
-`WH_KEYBOARD_LL` hook that swaps keys with `SendInput`. Deliberate shortcuts in the code are marked
-`shortcut:`, each with the limit it accepts and when to revisit it.
+<br>
 
-## License
+**Battery.** The keyboard reports it in a vendor HID collection (usage page `0xFF00`, usage `0x14`). Input report `0x90` is
+`[0x90, flags, percent]`, and bit 1 of `flags` is set while charging.
 
-[MIT](LICENSE). Not affiliated with or endorsed by Apple. Magic Keyboard and Touch ID are trademarks of Apple Inc.
+**Finding the keyboard.** By what it is, not by a list of model numbers: Apple's vendor ID, that battery collection, and
+"Keyboard" in its name. A new model should work on the day it ships.
+
+**Keys.** A low-level keyboard hook (`WH_KEYBOARD_LL`) swaps keys with `SendInput`.
+
+**Globe and Touch ID.** The keyboard reports both with usages Windows ignores (`0xFF01`/`0x03` and Consumer `0x40`). Windows
+keeps a copy of a Bluetooth keyboard's report description from when it was paired. In that copy, the app renames the two
+keys to F24 and F23, which the hook can see. The change keeps the length, and the reverse swap undoes it exactly. USB has
+no such copy, so a device installation policy keeps the keyboard on Bluetooth when you plug it in.
+
+**Limits.** Each deliberate shortcut in the code is marked `shortcut:`, with what it can't do and when to revisit it.
+
+</details>
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+
+## Thanks
+
+[NerdKeys](https://github.com/Gustavo-Castello/NerdKeys) and
+[magic-keyboard-helper-windows](https://github.com/Mrlouder/magic-keyboard-helper-windows) worked out how to reach the Globe
+and Touch ID keys without a driver.
+
+---
+
+<sub>[MIT License](LICENSE). An independent project, not affiliated with or endorsed by Apple Inc. Magic Keyboard, Touch ID and
+Mac are trademarks of Apple Inc. Windows is a trademark of the Microsoft group of companies.</sub>
