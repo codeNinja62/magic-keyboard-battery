@@ -45,10 +45,12 @@ The number is the battery level. The bolt means it's charging. Red means 20% or 
 
 ## Every key does something
 
+<p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/keys-dark.png">
   <img src="docs/keys-light.png" width="800" alt="Three keys. Globe: emoji panel, or hold it for Fn. Command: Alt or Ctrl, your choice. Touch ID: lock the PC, or six other actions.">
 </picture>
+</p>
 
 Windows ignores the Globe and Touch ID keys. This app turns them on, and they keep working while the keyboard charges.
 
