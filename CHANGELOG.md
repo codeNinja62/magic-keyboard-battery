@@ -2,6 +2,17 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-23
+
+New name, same app: Magic Keyboard Battery is now **Sugma Board**. To update, quit the old app, open `SugmaBoard.exe`, and
+delete the old file. Your settings, and Start with Windows, carry over.
+
+### Added
+- **About** in the menu, with the version and the licenses of the software inside the app.
+
+### Changed
+- The app, the exe and the GitHub repository are called Sugma Board. Links to the old repository redirect.
+
 ## [1.2.0] - 2026-12-23
 
 The Globe and Touch ID keys work, the battery tells you how long it will last, and keys no longer get stuck.

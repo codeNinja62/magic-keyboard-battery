@@ -2,14 +2,17 @@
 
 <img src="docs/icon.png" width="96" alt="">
 
-# Magic Keyboard Battery
+# Sugma Board
 
-**Your Mac keyboard, at home on Windows.**
+**What's Sugma Board? Glad you asked.**
 
-See its battery in the taskbar. Use its Globe and Touch ID keys. Keep your Mac shortcuts.<br>
-Free and open source. No account, no driver, no internet connection.
+The app that makes a Magic Keyboard feel at home on Windows. See its battery in the taskbar,<br>
+use its Globe and Touch ID keys, and keep your Mac shortcuts.
 
-**[Download for Windows](https://github.com/codeNinja62/magic-keyboard-battery/releases/latest/download/MagicKeyboardBattery.exe)** · [What's new](CHANGELOG.md) · [Report a problem](https://github.com/codeNinja62/magic-keyboard-battery/issues/new/choose)
+Free and open source. No account, no driver, no internet connection.<br>
+The name is a joke. The app isn't.
+
+**[Download for Windows](https://github.com/codeNinja62/sugma-board/releases/latest/download/SugmaBoard.exe)** · [What's new](CHANGELOG.md) · [Report a problem](https://github.com/codeNinja62/sugma-board/issues/new/choose)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.png">
@@ -20,7 +23,7 @@ Free and open source. No account, no driver, no internet connection.
 
 ## Get started
 
-1. **[Download the app](https://github.com/codeNinja62/magic-keyboard-battery/releases/latest/download/MagicKeyboardBattery.exe)** and open it. There is nothing to install.
+1. **[Download the app](https://github.com/codeNinja62/sugma-board/releases/latest/download/SugmaBoard.exe)** and open it. There is nothing to install.
 2. Choose **Turn On** when it offers the Globe and Touch ID keys, and approve the Windows prompt.
 
 That's all. Your battery level is in the taskbar, and the keys work.
@@ -72,7 +75,7 @@ Choose **Command Key** in the menu.
 
 ### Everything is in one menu
 
-<img src="docs/menu.png" width="334" alt="The menu: Battery 92%, About 7 weeks left, Command Key, Globe Key, Touch ID Key, Use F1–F12 as Special Keys, Use Right Option as Fn, Key Guide, Low Battery Alerts, Bluetooth Settings, Start with Windows, Quit.">
+<img src="docs/menu.png" width="320" alt="The menu: Battery 92%, About 7 weeks left, Command Key, Globe Key, Touch ID Key, Use F1–F12 as Special Keys, Use Right Option as Fn, Key Guide, Low Battery Alerts, Bluetooth Settings, Start with Windows, About, Quit.">
 
 Click the icon to open it. **Key Guide** always shows what your keys do right now.
 
@@ -129,7 +132,7 @@ With **Ctrl (Mac Shortcuts)**:
 | Magic Keyboard with Touch ID (USB-C) | Tested on Windows 11 |
 | Other Magic Keyboards, with or without Touch ID or a numeric keypad | Should work, not yet confirmed |
 
-Have one of the others? [Tell us how it goes](https://github.com/codeNinja62/magic-keyboard-battery/issues/new?template=keyboard_report.yml). It takes a minute.
+Have one of the others? [Tell us how it goes](https://github.com/codeNinja62/sugma-board/issues/new?template=keyboard_report.yml). It takes a minute.
 The app offers the Globe and Touch ID keys only on models where it knows how to turn them on. Windows 10 is untested.
 
 ## Private by design
@@ -160,7 +163,7 @@ The whole app is one file, [`batt.pyw`](batt.pyw), so you can read exactly what 
 
 1. In the **Globe Key** menu, choose **Turn Off Globe and Touch ID Keys…**, if they're on.
 2. Turn off **Start with Windows**, then choose **Quit**.
-3. Delete `MagicKeyboardBattery.exe` and the folder `%APPDATA%\MagicKeyboard`.
+3. Delete `SugmaBoard.exe` and the folder `%APPDATA%\MagicKeyboard`.
 
 </details>
 
@@ -172,7 +175,7 @@ The whole app is one file, [`batt.pyw`](batt.pyw), so you can read exactly what 
 GitHub builds every release from this repository and signs a record of it. With the [GitHub CLI](https://cli.github.com):
 
 ```powershell
-gh attestation verify MagicKeyboardBattery.exe --repo codeNinja62/magic-keyboard-battery
+gh attestation verify SugmaBoard.exe --repo codeNinja62/sugma-board
 ```
 
 Each release also lists the file's SHA256. Some antivirus apps flag anything built with PyInstaller; if yours does, you can
@@ -188,7 +191,7 @@ You need Python 3.11 or newer, on Windows.
 pip install -r requirements.txt
 pythonw batt.pyw              # run it
 python batt.pyw --selftest    # test it, no keyboard needed
-python build.py               # build dist\MagicKeyboardBattery.exe
+python build.py               # build dist\SugmaBoard.exe
 ```
 
 <details>
@@ -223,5 +226,6 @@ and Touch ID keys without a driver.
 
 ---
 
-<sub>[MIT License](LICENSE). An independent project, not affiliated with or endorsed by Apple Inc. Magic Keyboard, Touch ID and
-Mac are trademarks of Apple Inc. Windows is a trademark of the Microsoft group of companies.</sub>
+<sub>[MIT License](LICENSE). For the licenses of the software inside the app, choose **About** in its menu. An independent project, not affiliated with or endorsed by Apple Inc. Magic Keyboard, Touch ID and
+Mac are trademarks of Apple Inc. Windows is a trademark of the Microsoft group of companies.
+Called Magic Keyboard Battery before version 1.3.0.</sub>

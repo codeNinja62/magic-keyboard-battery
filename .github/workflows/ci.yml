@@ -22,6 +22,6 @@ jobs:
       - run: python build.py
       - name: The built exe passes the selftest
         run: |
-          $p = Start-Process dist\MagicKeyboardBattery.exe --selftest -PassThru
+          $p = Start-Process dist\SugmaBoard.exe --selftest -PassThru
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'the exe hung, or is showing an error' }
           if ($p.ExitCode) { throw "exit code $($p.ExitCode)" }

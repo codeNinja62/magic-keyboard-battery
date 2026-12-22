@@ -1,6 +1,6 @@
 # Security
 
-Only the [latest release](https://github.com/codeNinja62/magic-keyboard-battery/releases/latest) gets fixes.
+Only the [latest release](https://github.com/codeNinja62/sugma-board/releases/latest) gets fixes.
 
 ## What the app touches
 
@@ -30,4 +30,4 @@ public issue. Expect a reply within a week. This is a one-person project with no
 ## Check a release
 
 Releases are built by GitHub Actions from a tagged commit. Each exe's SHA256 is in its release notes and the build
-has an attestation: `gh attestation verify MagicKeyboardBattery.exe --repo codeNinja62/magic-keyboard-battery`.
+has an attestation: `gh attestation verify SugmaBoard.exe --repo codeNinja62/sugma-board`.
