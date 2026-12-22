@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import uuid
 import winreg
 from ctypes import wintypes as W
@@ -1364,7 +1365,14 @@ class Setup:
 
     def __init__(self, everything=False, on=True):
         self.everything, self.on, self.step, self.since = everything, on, 'start' if on else 'ask', time.monotonic()
+        self.cable = False  # carry on with only a cable
         self.pressed = 0, 0.0  # how many of the two keys, and when the last one was
+
+    def cable_page(self):
+        return dict(title='Connect over Bluetooth', picture=('keyboard', {}),
+                    text='Unplug the cable, turn the keyboard off and on,\nthen add it in Bluetooth settings.',
+                    note='Over a cable, Windows can’t show the battery.',
+                    buttons=[BLUETOOTH_SETTINGS, ('Use the Cable', lambda: setattr(self, 'cable', True))])
 
     def go(self, step):
         self.step, self.since = step, time.monotonic()
@@ -1374,9 +1382,20 @@ class Setup:
         self.go('wait')
 
         def run():
-            result = change_keys(self.on)
+            try:
+                result = change_keys(self.on)
+            except OSError:
+                result = 'failed'
+            if result == 'done' and self.on:
+                self.start_with_windows()  # now, in case the window is closed before the end
             self.go({'done': 'back' if self.on else 'off'}.get(result, result))
         threading.Thread(target=run, daemon=True).start()
+
+    def start_with_windows(self):
+        try:
+            autostart(True)
+        except OSError:  # Start with Windows in the menu shows that it is off
+            pass
 
     def copies(self, command):
         settings['command'] = command
@@ -1387,16 +1406,17 @@ class Setup:
         waited, keyboard = time.monotonic() - self.since, lambda **keys: ('keyboard', keys)
         if self.step == 'start':
             on = globe_keys()
-            if on is None and not kbd and not cabled:
-                return connect_page()
+            if on is None and not kbd and not (cabled and self.cable):
+                return self.cable_page() if cabled else connect_page()
             settings.update(hinted=True, keys_offered=True)
             save_settings()
-            self.go('ask' if on is False else 'copy' if self.everything else 'done')
+            self.go({False: 'ask', True: 'try'}.get(on) or ('copy' if self.everything else 'done'))
         if self.step == 'ask' and self.on:
             return dict(title='Turn on two more keys', picture=keyboard(globe='quiet', touch='quiet'),
                         text=f"Globe {ACTIONS[settings['globe']][2]}. Touch ID {ACTIONS[settings['touch']][2]}.",
                         note='Windows will ask for permission. Choose Yes.\n'
-                             'The keyboard stays on Bluetooth. A cable only charges it.',
+                             'The keyboard stays on Bluetooth. A cable only charges it.\n'
+                             'Sugma Board will open when Windows starts.',
                         buttons=[('Turn On', self.change), ('Not Now', lambda: self.go('copy' if self.everything else 'end'))])
         if self.step == 'ask':
             return dict(title='Turn off the two keys?', picture=keyboard(globe='quiet', touch='quiet'),
@@ -1437,11 +1457,9 @@ class Setup:
         if self.step == 'done':
             if not hasattr(self, 'started'):
                 self.started = True
-                try:
-                    autostart(True)
-                except OSError:  # Start with Windows in the menu shows that it is off
-                    pass
-            return home_page('You’re all set', 'Your battery is by the clock. Click it any time.',
+                self.start_with_windows()
+            return home_page('You’re all set', 'Your battery is by the clock. Click it any time.' if not cabled else
+                             'The app is by the clock. Click it any time.',
                              'Sugma Board opens when Windows starts.')
         if self.step == 'off':
             return dict(title='The two keys are off', picture=keyboard(), text='You can turn them on again in the menu.',
@@ -1835,7 +1853,7 @@ def selftest():
             page = setup.page()
         return seen + [page and page['title']], page
 
-    real_kbd, real_settings, real_save = kbd, dict(settings), globals()['save_settings']
+    real_kbd, real_cabled, real_settings, real_save = kbd, cabled, dict(settings), globals()['save_settings']
     results, starts = ['done'], []
     fake = dict(globe_keys=lambda: False, change_keys=lambda on: results.pop(0), autostart=starts.append, kbd=(80, False),
                 in_taskbar=lambda show=None: None, save_settings=lambda: None)
@@ -1856,7 +1874,7 @@ def selftest():
         setup = Setup(everything=True)  # a new person: turn on, press both keys, copy like on a Mac
         seen, _ = walk(setup, 'Turn On', lambda: heard.add(VK_GLOBE), lambda: both_keys(setup), lambda: heard.add('ctrl'))
         assert seen == ['Turn on two more keys', 'Press the Globe key', 'Now press Touch ID', 'How do you copy?', 'You’re all set'], seen
-        assert settings['command'] == 'ctrl' and starts == [True] and listening is None
+        assert settings['command'] == 'ctrl' and starts == [True, True] and listening is None  # as the keys go on, and at the end
         results[:] = ['declined', 'failed']
         seen, _ = walk(Setup(everything=True), 'Turn On', 'Try Again', 'Not Now', 'Control+C, like a PC')
         assert seen[1:] == ['Windows needs your OK', 'That didn’t work', 'How do you copy?', 'You’re all set'], seen
@@ -1871,11 +1889,98 @@ def selftest():
         assert home_page()['title'] == 'Wake your keyboard'  # paired but asleep: nothing to pair
         globals().update(globe_keys=lambda: None, kbd=(80, True))
         assert setup.page()['title'] == 'How do you copy?' and settings['hinted'] and home_page()['title'] == '80%, charging'
+        class Clock:  # so that waiting takes no time
+            now, sleep = 1000.0, staticmethod(lambda s: None)
+            monotonic, time, strftime = staticmethod(lambda: Clock.now), time.time, time.strftime
+
+        class Now:  # a thread that is done at once
+            def __init__(self, target, daemon=None):
+                self.start = target
+        world, seen_pages, ends, path_state = {}, {}, set(), {}
+
+        def explore(path):
+            """Do what path says from the start, in a made-up PC; return the page it ends on, and what can happen next."""
+            keys_on, link, everything, on, pinned = path[0]
+            hear(None), heard.clear()  # as when a window opens
+            world.update(keys=keys_on, pinned=pinned, result=None)
+
+            def change(on):
+                if world['result'] == 'crash':
+                    raise OSError
+                if world['result'] == 'done':
+                    world['keys'] = on
+                return world['result']
+            globals().update(globe_keys=lambda: world['keys'], change_keys=change, kbd=(80, False) if link == 'bluetooth' else None,
+                             cabled=link == 'cable', in_taskbar=lambda show=None: world.update(pinned=True) if show else world['pinned'])
+            setup = Setup(everything, on)
+            page = setup.page()
+            for what in path[1:]:
+                kind, value = what
+                if kind == 'press':
+                    dict(page['buttons'])[value]()
+                elif kind in ('Turn On', 'Turn Off', 'Try Again'):
+                    world['result'] = value
+                    dict(page['buttons'])[kind]()
+                elif kind == 'link':
+                    globals().update(kbd=(80, False) if value == 'bluetooth' else None, cabled=value == 'cable')
+                    if value == 'paired':
+                        globals().update(kbd=(80, False))
+                        world['keys'] = False
+                elif kind == 'key':
+                    heard.add(value)
+                elif kind == 'wait':
+                    Clock.now += value
+                page = setup.page()
+            if page is None or window.page() is None:
+                return None, []
+            nexts = [('wait', 16)]
+            for label, _ in page.get('buttons', ()):
+                nexts += [(label, end) for end in ('done', 'declined', 'failed', 'crash')] if label in (
+                    'Turn On', 'Turn Off', 'Try Again') else [('press', label)] if label != 'Open Bluetooth Settings' else []
+            nexts += [('link', to) for to in ('bluetooth', 'cable', 'none', 'paired') if to != 'paired' or world['keys'] is None]
+            nexts += [('key', key) for key in {'keys': (VK_GLOBE, VK_TOUCH), 'copy': ('alt', 'ctrl')}.get(listening, ()) if key not in heard]
+            state = (page['title'], setup.step, setup.cable, world['keys'], bool(kbd), cabled, world['pinned'], frozenset(heard), everything, on)
+            assert (listening == 'keys') == (setup.step == 'try') and (listening == 'copy') == (setup.step == 'copy'), path
+            assert len(page['title']) < 28 and len(page.get('buttons', ())) <= 2 and 'picture' in page, page
+            return (state, page), nexts
+        real_time, real_thread, real_window = time, threading.Thread, window
+        try:
+            globals().update(time=Clock, window=types.SimpleNamespace(page=lambda: 1))
+            threading.Thread = Now
+            starts_at = [(k, l, e, o, p) for k in (None, False, True) for l in ('none', 'cable', 'bluetooth') for e, o in (
+                (True, True), (False, True), (False, False)) for p in (None, False) if o or k]
+            queue_, leads = [(start,) for start in starts_at], {}
+            while queue_:
+                path = queue_.pop()
+                window.page = lambda: 1
+                found, nexts = explore(path)
+                state = found and found[0]
+                if len(path) > 1:
+                    leads.setdefault(state, set()).add(path_state[path[:-1]])
+                assert path[-1][0] != 'press' or state != path_state[path[:-1]], ('this button does nothing', path)
+                if state is None:
+                    ends.add(path[-1])
+                    continue
+                path_state[path] = state
+                if state not in seen_pages:
+                    seen_pages[state] = found[1]
+                    queue_ += [path + (what,) for what in nexts]
+        finally:
+            globals().update(time=real_time, window=real_window)
+            threading.Thread = real_thread
+        titles = {page['title'] for page in seen_pages.values()}
+        assert ends and len(titles) >= 14, titles
+        reached, more = {None}, True  # backwards from closing: is there a way out of every state?
+        while more:
+            more = {state for end in list(reached) for state in leads.get(end, ())} - reached
+            reached |= more
+        assert set(seen_pages) <= reached, set(seen_pages) - reached
+        globals().update(globe_keys=lambda: None, kbd=(80, True), cabled=False)
         for look_, scale in itertools.product(LOOKS.values(), (1, 1.5)):
             for kind in (('keyboard', dict(globe='ask', touch='done')), ('copy',), ('taskbar', (80, True)), ('taskbar', None), ('tile',)):
                 assert len(picture(kind, 460, 200, look_, scale).getcolors(99999)) > 20, kind
     finally:
-        globals().update(real_all, kbd=real_kbd, save_settings=real_save)
+        globals().update(real_all, kbd=real_kbd, cabled=real_cabled, save_settings=real_save)
         settings.update(real_settings)
         hear(None)
     contrast()  # the system call itself must not raise
@@ -1916,7 +2021,7 @@ def selftest():
         user32.DestroyIcon(p._icon_handle)
     finally:
         pystray.Icon._on_notify, globals()['clicked_icon'] = real
-    print('selftest ok')
+    print(f'selftest ok: {len(seen_pages)} setup states')
 
 
 def menu_right(x, edge, scale):
@@ -2055,6 +2160,7 @@ def main():
             pystray.MenuItem('Start with Windows', toggle_autostart, checked=lambda item: autostart()),
             pystray.MenuItem('Bluetooth Settings…', lambda icon, item: threading.Thread(  # off the hook's thread
                 target=BLUETOOTH_SETTINGS[1], daemon=True).start()),
+            pystray.MenuItem('Set Up Again…', lambda icon, item: open_window(Setup(everything=True).page)),
             pystray.MenuItem('About Sugma Board', lambda icon, item: open_window(about_page)))),
         pystray.MenuItem('Quit Sugma Board', quit_app),
     )

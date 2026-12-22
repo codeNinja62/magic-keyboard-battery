@@ -15,6 +15,7 @@ Open it, follow the pictures, done.
   copy the way you're used to, which sets up Command to match.
 - **Always Show It** keeps the battery next to the clock instead of behind the ^ arrow.
 - Opening the app again shows the battery and where to find it.
+- **More > Set Up Again…** goes through the first run again.
 
 ### Changed
 - One window for everything, in light, dark and contrast themes, that works with the keyboard and screen readers.

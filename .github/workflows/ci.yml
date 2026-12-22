@@ -37,9 +37,25 @@ jobs:
           Run dist\SugmaBoardSetup.exe '/VERYSILENT /SUPPRESSMSGBOXES'
           if (-not $running.WaitForExit(5000)) { throw 'updating did not close the running app' }
           $running = Start-Process "$app\SugmaBoard.exe" -PassThru; Start-Sleep 6
+          # the administrator step for real, on a made-up paired keyboard: on, off, on, and then uninstalling turns it off
+          $cache = 'HKLM:\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices\0123456789ab\CachedServices'
+          $blocked = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions\DenyDeviceIDs'
+          New-Item $cache -Force | Out-Null
+          New-ItemProperty (Split-Path $cache) VID -Value 0x4C -PropertyType DWord | Out-Null
+          New-ItemProperty (Split-Path $cache) PID -Value 0x0321 -PropertyType DWord | Out-Null
+          $before = '0501a1010601FF09038102050C0940950175018102C0'
+          New-ItemProperty $cache 00010000 -Value ([Convert]::FromHexString($before)) -PropertyType Binary | Out-Null
+          function State { [Convert]::ToHexString((Get-ItemProperty $cache).'00010000') + ' ' + ((Get-Item $blocked -ErrorAction SilentlyContinue).ValueCount -gt 0) }
+          foreach ($on in 'True', 'False', 'True') {
+            python -c "import importlib.machinery as m, importlib.util as u; l = m.SourceFileLoader('batt', 'batt.pyw'); b = u.module_from_spec(u.spec_from_loader('batt', l)); l.exec_module(b); r = b.change_keys($on); print('change_keys($on):', r, b.globe_keys()); assert r == 'done' and b.globe_keys() is $on"
+            if ($LASTEXITCODE) { throw "turning the keys $on failed" }
+            State
+          }
+          if ((State) -eq "$before False") { throw 'the keys were not on' }
           Run "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES'
           Start-Sleep 3
           if (-not $running.HasExited) { throw 'uninstalling left the app running' }
+          if ((State) -ne "$before False") { throw "uninstalling left the keyboard changed: $(State)" }
           foreach ($left in $app, $link, "$env:APPDATA\MagicKeyboard") { if (Test-Path $left) { throw "left behind: $left" } }
           if ((Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -ErrorAction SilentlyContinue).MagicKeyboard) { throw 'left behind: Start with Windows' }
       - uses: actions/upload-artifact@v4
