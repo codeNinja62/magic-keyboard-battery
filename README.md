@@ -22,14 +22,16 @@ No Python needed. Windows 11; Windows 10 is untested.
 
 - The battery percentage in the tray, drawn sharp at the tray's own size, with a bolt beside it while charging.
   Red at 20% or less on battery, and a dash while the keyboard is off or asleep. Hover for details.
-- Notifications at 20% and 10%, and when a charge finishes.
+- How long the battery should last, or how long until it's full, once the level has moved a few points.
+- Notifications at 20% and 10% (or 30% and 10%, only 10%, or never: **Low Battery Alerts** in the menu), and when a
+  charge finishes.
 - Contrast themes are respected: the icon uses the theme's text colour.
 
 ## The menu
 
 Click the icon (left or right) to open the menu; click it again to close it. Every item has a keyboard access key.
 
-![The menu: Battery 92%, Command Key submenu, Use F1–F12 as Special Keys, Use Right Option as Fn, Key Guide, Start with Windows, Quit](docs/menu.png)
+![The menu: Battery 92%, About 7 weeks left, Command Key submenu, Use F1–F12 as Special Keys, Use Right Option as Fn, Key Guide, Low Battery Alerts submenu, Bluetooth Settings, Start with Windows, Quit](docs/menu.png)
 
 ## The keys
 
@@ -75,6 +77,8 @@ open-source battery tools match fixed product IDs, so each new model needs a cod
   them; Right Option stands in for fn. A real fn key would need a signed driver.
 - **AltGr layouts:** Right Option as Fn takes over AltGr. Turn it off in the menu if you type with AltGr.
 - **Every keyboard is remapped** while this one is connected, including a laptop's built-in keyboard.
+- **Administrator windows** (Task Manager, an elevated terminal) get the keys unchanged: Windows keeps ordinary apps
+  from acting on them.
 - **Brightness keys** work on a laptop's own screen only, not external monitors.
 - **"Fully Charged"** is inferred when the level reaches 100% on the cable; the keyboard's own full-charge flag
   isn't decoded yet.
@@ -87,7 +91,8 @@ open-source battery tools match fixed product IDs, so each new model needs a cod
 
 It makes no network connections and collects nothing. It reads the battery from the keyboard over HID and, to
 remap keys, uses a standard low-level keyboard hook: it sees key presses only to swap them, and stores none of
-them. Settings live in `%APPDATA%\MagicKeyboard\settings.json`; **Start with Windows** adds a `MagicKeyboard`
+them. `%APPDATA%\MagicKeyboard` holds two files: `settings.json`, and `history.json` with the last 400 battery
+readings (time, percent, charging or not) for the time estimate. **Start with Windows** adds a `MagicKeyboard`
 value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. The whole app is one file,
 [`batt.pyw`](batt.pyw), so you can read exactly what it does.
 
