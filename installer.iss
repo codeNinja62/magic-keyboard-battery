@@ -37,7 +37,7 @@ Source: "build\SugmaBoard\*"; DestDir: "{app}"; Flags: ignoreversion recursesubd
 Name: "{autoprograms}\Sugma Board"; Filename: "{app}\SugmaBoard.exe"; Comment: "Battery and keys for Magic Keyboard"
 
 [Run]
-Filename: "{app}\SugmaBoard.exe"; Flags: nowait; Check: not WizardSilent
+Filename: "{app}\SugmaBoard.exe"; Parameters: "--show"; Flags: nowait; Check: not WizardSilent
 
 [UninstallRun]
 ; quits the app, turns the two keys off (Windows asks for permission if they are on), and waits

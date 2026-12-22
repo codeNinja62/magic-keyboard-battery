@@ -297,6 +297,8 @@ def show(icon, state, name):
         settings['keys_offered'] = True
         save_settings()
         open_window(Setup().page)
+    elif first and '--show' in sys.argv:  # just installed or updated: say that it's here
+        open_window(home_page)
 
 
 SETTINGS = os.path.join(os.environ.get('APPDATA', '.'), 'MagicKeyboard', 'settings.json')
@@ -869,7 +871,12 @@ def hook(code, wparam, lparam):
         if not k.flags & LLKHF_INJECTED:  # our own SendInput, and other remappers', pass untouched
             down = wparam in (WM_KEYDOWN, WM_SYSKEYDOWN)
             if listening == 'keys' and k.vkCode in (VK_GLOBE, VK_TOUCH):  # Setup's Press the Globe Key: no emoji, no lock
-                heard.add(k.vkCode)
+                with lock:  # held as swallowed: people rest a finger on Touch ID, and its repeats must not lock the PC
+                    if down:
+                        heard.add(k.vkCode)
+                        held[k.vkCode] = 0
+                    else:
+                        held.pop(k.vkCode, None)
                 return 1
             with lock:
                 out = decide(k.vkCode, down, held, settings)
@@ -1283,6 +1290,7 @@ def open_window(page):
     global window
     with opening:
         if window:
+            hear(None)  # the page that was waiting for a key is gone
             window.page = page
             return user32.SetForegroundWindow(window.hwnd)
         window = Window(page)
@@ -1305,6 +1313,14 @@ def hear(what):
     if what != listening:
         heard.clear()
         listening = what
+
+
+def opened_again():
+    """The app was opened while it is running: bring its window forward, or show the battery."""
+    if window:
+        user32.SetForegroundWindow(window.hwnd)
+    else:
+        open_window(home_page)
 
 
 def close():
@@ -1444,7 +1460,10 @@ class Setup:
 def home_page(title=None, text=None, note=None):
     """The battery, and where to find it. Also what opening the app again shows."""
     if not title and not kbd and not cabled:
-        return connect_page()
+        if globe_keys() is None:
+            return connect_page()
+        return dict(title='Wake your keyboard', picture=('keyboard', {}), text='Press any key. If nothing happens, turn it on.',
+                    note='This moves on by itself once it’s connected.', buttons=[('Done', close), BLUETOOTH_SETTINGS])
     level = 'Fully charged' if kbd == (100, True) else f'{kbd[0]}%' + (', charging' if kbd[1] else '') if kbd else 'Connected by cable'
     hidden = in_taskbar() is False
     main = (('Always Show It', lambda: in_taskbar(True)) if hidden else
@@ -1821,7 +1840,14 @@ def selftest():
     fake = dict(globe_keys=lambda: False, change_keys=lambda on: results.pop(0), autostart=starts.append, kbd=(80, False),
                 in_taskbar=lambda show=None: None, save_settings=lambda: None)
     try:
-        globals().update({n: globals()[n] for n in names}, **fake)
+        globals().update(fake)
+        key = KBDLLHOOKSTRUCT(VK_TOUCH)
+        hear('keys')
+        hook(0, WM_KEYDOWN, ctypes.addressof(key))
+        assert heard == {VK_TOUCH} and decide(VK_TOUCH, True, held, settings) == 0  # still held as Setup moves on: no lock
+        hook(0, 0x101, ctypes.addressof(key))
+        assert not held
+        hear(None)
 
         def both_keys(setup):
             heard.update((VK_GLOBE, VK_TOUCH))
@@ -1841,7 +1867,9 @@ def selftest():
         globals().update(globe_keys=lambda: None, kbd=None)  # nothing paired: it waits, then goes on by itself
         setup, settings['hinted'] = Setup(everything=True), False
         assert setup.page()['title'] == home_page()['title'] == 'Connect your Magic Keyboard' and not settings['hinted']
-        globals()['kbd'] = (80, True)
+        globals()['globe_keys'] = lambda: True
+        assert home_page()['title'] == 'Wake your keyboard'  # paired but asleep: nothing to pair
+        globals().update(globe_keys=lambda: None, kbd=(80, True))
         assert setup.page()['title'] == 'How do you copy?' and settings['hinted'] and home_page()['title'] == '80%, charging'
         for look_, scale in itertools.product(LOOKS.values(), (1, 1.5)):
             for kind in (('keyboard', dict(globe='ask', touch='done')), ('copy',), ('taskbar', (80, True)), ('taskbar', None), ('tile',)):
@@ -1890,7 +1918,7 @@ class Tray(pystray.Icon):
     def __init__(self, *args):
         super().__init__(*args)
         self._message_handlers.update({
-            0x8001: lambda w, l: open_window(home_page),  # WM_APP + 1: the app was opened again
+            0x8001: lambda w, l: opened_again(),  # WM_APP + 1
             0x11: lambda w, l: 1,  # WM_QUERYENDSESSION: pystray answers 0, which holds up shutting down
             0x16: lambda w, l: quit_app(self) if w else 0})  # WM_ENDSESSION, also from an installer
 
@@ -1922,6 +1950,7 @@ class Tray(pystray.Icon):
 def main():
     if '--selftest' in sys.argv:
         return selftest()
+    load_settings()
     if '--globe-keys' in sys.argv:  # on / off, asking for administrator first if need be
         on = sys.argv[-1] != 'off'
         return set_globe_keys(on) if shell32.IsUserAnAdmin() else change_keys(on)
@@ -1929,8 +1958,10 @@ def main():
         return close_others()
     if '--uninstall' in sys.argv:  # the uninstaller: leave the PC as it was
         close_others()
-        if globe_keys() or charge_only_left():
-            change_keys(False)
+        while (globe_keys() or charge_only_left()) and change_keys(False) != 'done' and user32.MessageBoxW(
+                None, 'Without permission, a USB cable will still only charge your keyboard.\n\nChoose Retry, then Yes.',
+                'Windows Needs Your OK', 0x10035) == 4:  # Retry / Cancel; 4: Retry
+            pass
         try:
             return autostart(False)
         except OSError:  # it didn't start with Windows
@@ -1947,7 +1978,6 @@ def main():
                 user32.AllowSetForegroundWindow(pid)
                 return user32.PostMessageW(windows[0], 0x8001, 0, 0) and user32.PostMessageW(windows[-1], 0x8001, 0, 0)
         close_others()  # an older version, or a copy elsewhere: this one takes over
-    load_settings()
     load_history()
     try:
         if autostart():

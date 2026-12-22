@@ -28,7 +28,7 @@ If Windows stops it, choose **More info**, then **Run anyway**.
   <img src="docs/warning-light.png" width="800" alt="Windows protected your PC. First choose More info, then choose Run anyway.">
 </picture>
 
-Windows shows this for new apps from small developers. [Is it safe?](#is-it-safe)
+Windows shows this because the app isn't code-signed yet. [Is it safe?](#is-it-safe)
 
 <br>
 
