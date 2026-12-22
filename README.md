@@ -25,7 +25,7 @@ Free and open source. No account, no driver, no internet connection.
 
 That's all. Your battery level is in the taskbar, and the keys work.
 
-<img src="docs/setup.png" width="476" alt="The app's first question: Turn on the Globe and Touch ID keys? It explains what each key will do, that a USB cable will only charge the keyboard, and that Windows will ask for permission once.">
+<img src="docs/setup.png" width="478" alt="The app's first question: Turn on the Globe and Touch ID keys? It explains what each key will do, that a USB cable will only charge the keyboard, and that Windows will ask for permission once.">
 
 > [!NOTE]
 > The app isn't code-signed yet, so Windows may say it protected your PC. Choose **More info**, then **Run anyway**.
@@ -130,7 +130,7 @@ With **Ctrl (Mac Shortcuts)**:
 | Other Magic Keyboards, with or without Touch ID or a numeric keypad | Should work, not yet confirmed |
 
 Have one of the others? [Tell us how it goes](https://github.com/codeNinja62/magic-keyboard-battery/issues/new?template=keyboard_report.yml). It takes a minute.
-Windows 10 is untested.
+The app offers the Globe and Touch ID keys only on models where it knows how to turn them on. Windows 10 is untested.
 
 ## Private by design
 
