@@ -41,7 +41,7 @@ jobs:
           Start-Sleep 3
           if (-not $running.HasExited) { throw 'uninstalling left the app running' }
           foreach ($left in $app, $link, "$env:APPDATA\MagicKeyboard") { if (Test-Path $left) { throw "left behind: $left" } }
-          if ((Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).MagicKeyboard) { throw 'left behind: Start with Windows' }
+          if ((Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -ErrorAction SilentlyContinue).MagicKeyboard) { throw 'left behind: Start with Windows' }
       - uses: actions/upload-artifact@v4
         if: matrix.python == '3.13'
         with:

@@ -350,7 +350,7 @@ def launch():
 def autostart(enable=None):
     """Whether it really starts with Windows (Task Manager or Settings can turn the entry off), or turn it on / off."""
     access = winreg.KEY_READ | winreg.KEY_SET_VALUE
-    with (winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, 0, access) as k,
+    with (winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN, 0, access) as k,  # a new account may not have it yet
           winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, APPROVED, 0, access) as approved):
         if enable is None:
             try:
@@ -1227,8 +1227,8 @@ class Window:
             self.draw_button(ctypes.cast(lparam, ctypes.POINTER(DRAWITEMSTRUCT)).contents)
             return 1
         elif msg == 0x14:  # WM_ERASEBKGND
-            box = W.RECT(0, self.px(200) if self.image else 0, 10000, 10000)
-            user32.FillRect(wparam, ctypes.byref(box), self.back)
+            for box in ((0, self.px(200), 10000, 10000), (self.image[1][0], 0, 10000, 10000)) if self.image else ((0, 0, 10000, 10000),):
+                user32.FillRect(wparam, ctypes.byref(W.RECT(*box)), self.back)  # around the picture, so that doesn't flicker
             return 1
         elif msg == 0x0F:  # WM_PAINT
             ps = PAINTSTRUCT()
@@ -1684,8 +1684,7 @@ def selftest():
     real_keys, test_key = (RUN, APPROVED), r'Software\MagicKeyboardSelftest'  # never the real startup entry
     try:
         globals()['RUN'], globals()['APPROVED'] = test_key + r'\Run', test_key + r'\Approved'
-        winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN).Close()
-        assert not autostart()
+        assert not autostart()  # also on a new account, without the key
         autostart(True)
         assert autostart()
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, APPROVED) as k:
