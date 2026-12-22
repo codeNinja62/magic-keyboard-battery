@@ -25,6 +25,7 @@ Open it, follow the pictures, done.
 
 ### Fixed
 - On a new Windows account, the menu might not have opened.
+- The menu's submenus all open on the same side.
 - The app no longer holds up shutting down Windows.
 
 ## [1.3.0] - 2026-12-23

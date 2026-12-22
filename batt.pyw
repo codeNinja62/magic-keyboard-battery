@@ -744,6 +744,8 @@ user32.CreateIconFromResourceEx.argtypes = (ctypes.c_char_p, W.DWORD, W.BOOL, W.
 user32.CreateIconFromResourceEx.restype = W.HICON
 user32.MonitorFromPoint.argtypes = (W.POINT, W.DWORD)
 user32.MonitorFromPoint.restype = W.HANDLE
+user32.GetMonitorInfoW.argtypes = (W.HANDLE, ctypes.c_void_p)
+user32.TrackPopupMenuEx.argtypes = (W.HANDLE, W.UINT, ctypes.c_int, ctypes.c_int, W.HWND, ctypes.c_void_p)
 user32.GetSystemMetricsForDpi.argtypes = (ctypes.c_int, W.UINT)
 shcore.GetDpiForMonitor.argtypes = (W.HANDLE, ctypes.c_int, ctypes.POINTER(W.UINT), ctypes.POINTER(W.UINT))
 
@@ -1889,11 +1891,16 @@ def selftest():
     assert by_cable([usb]) and not find_keyboard([usb])
     assert not by_cable([dev(0x0321, page=1, use=6), dev(0x0274, 'Apple Internal Keyboard / Trackpad', 0x05AC, 1, 6),
                          dev(0x0265, 'Magic Trackpad', 0x05AC, 1, 6), dev(0x0321, None, 0x05AC, 1, 6)])
+    for scale in (1, 1.25, 2):  # every submenu on one side: room for the widest, or not even for the narrowest
+        for x in range(1000, 1921):
+            room = (1920 - menu_right(x, 1920, scale)) / scale
+            assert (room > 250 or room < 176) and 0 <= menu_right(x, 1920, scale) - x <= 200 * scale, (x, scale)
     opened, real = [], (pystray.Icon._on_notify, globals()['clicked_icon'])
     try:  # a click on the icon while its menu is open closes the menu; the click after that opens it again
 
         class Probe(Tray):
             __del__ = update_menu = lambda self: None  # never initialised as a real icon
+            open_menu = lambda self: opened.append(0x205)
 
         pystray.Icon._on_notify = lambda self, w, l: opened.append(l)
         p, globals()['clicked_icon'] = Probe.__new__(Probe), lambda icon: True
@@ -1910,6 +1917,12 @@ def selftest():
     finally:
         pystray.Icon._on_notify, globals()['clicked_icon'] = real
     print('selftest ok')
+
+
+def menu_right(x, edge, scale):
+    """Where the menu's right side goes for a click at x. Windows opens each submenu on the right if it fits and on the
+    left if not; ours are 176 to 250 wide at 100%, so between those they would open on different sides."""
+    return x if edge - x >= 320 * scale else max(x, edge - round(140 * scale))
 
 
 class Tray(pystray.Icon):
@@ -1930,10 +1943,26 @@ class Tray(pystray.Icon):
             self.closed_by_click = 0.0  # (bounded: a hidden icon's rect is the ^ button, whose button-up isn't ours)
             return 0
         self.update_menu()  # built as it opens: always current, and never destroyed while open by the battery thread
-        super()._on_notify(wparam, 0x205)  # blocks while the menu is open
+        self.open_menu()  # blocks while the menu is open
         if clicked_icon(self):
             self.closed_by_click = time.monotonic()
         return 0
+
+    def open_menu(self):  # as pystray does it, but for where
+        point, dpi = W.POINT(), W.UINT(96)
+        user32.GetCursorPos(ctypes.byref(point))
+        monitor, info = user32.MonitorFromPoint(point, 2), (ctypes.c_long * 10)(40)  # MONITORINFO; the nearest one
+        user32.GetMonitorInfoW(monitor, info)
+        try:
+            shcore.GetDpiForMonitor(monitor, 0, ctypes.byref(dpi), ctypes.byref(W.UINT()))
+        except AttributeError:  # before Windows 8.1
+            pass
+        menu, actions = self._menu_handle
+        user32.SetForegroundWindow(self._hwnd)  # or a click elsewhere wouldn't close it
+        chosen = user32.TrackPopupMenuEx(menu, 0x128, menu_right(point.x, info[3], dpi.value / 96), point.y,  # right, bottom,
+                                         self._menu_hwnd, None)  # and return the choice
+        if chosen > 0:
+            actions[chosen - 1](self)
 
     def _assert_icon_handle(self):  # the icon at its own size: pystray's saves a 20 px one as a 16 px ICO
         # shortcut: overrides pystray's private loader, and sizes for the system DPI only (a second monitor at
