@@ -9,7 +9,7 @@ change really needs a second file.
 pip install -r requirements.txt
 python batt.pyw --selftest   # no keyboard needed; run before every commit, CI runs it too
 pythonw batt.pyw             # run the app
-python build.py              # build dist\SugmaBoard.exe (runs the selftest first)
+python build.py              # build the installer (with Inno Setup 6) and the one-file app into dist\
 ```
 
 Python 3.11 or newer, on Windows. Write files with LF line endings.

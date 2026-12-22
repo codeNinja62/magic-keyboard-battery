@@ -2,6 +2,31 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-23
+
+Open it, follow the pictures, done.
+
+### Added
+- An installer, `SugmaBoardSetup.exe`: open it and the app is running. It updates an older version by itself, adds the app to
+  the Start menu, and uninstalling puts everything back as it was.
+- A first run that shows instead of tells: connect the keyboard, turn on the two keys, press them to see them work, and press
+  copy the way you're used to, which sets up Command to match.
+- **Always Show It** keeps the battery next to the clock instead of behind the ^ arrow.
+- Opening the app again shows the battery and where to find it.
+- **More > Set Up Again…** goes through the first run again.
+
+### Changed
+- One window for everything, in light, dark and contrast themes, that works with the keyboard and screen readers.
+- **Key Guide** shows only what your keys do now.
+- A shorter menu. Settings people rarely change are under **More**, and Command Key's choices are in plain words.
+- Turning the two keys on shows its progress, and says what to do if Windows' question was declined or it didn't work.
+- Finishing the first run turns on **Start with Windows**. You can turn it off under **More**.
+
+### Fixed
+- On a new Windows account, the menu might not have opened.
+- The menu's submenus all open on the same side.
+- The app no longer holds up shutting down Windows.
+
 ## [1.3.0] - 2026-12-23
 
 New name, same app: Magic Keyboard Battery is now **Sugma Board**. To update, quit the old app, open `SugmaBoard.exe`, and

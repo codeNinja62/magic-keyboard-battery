@@ -18,9 +18,9 @@ import os
 import queue
 import subprocess
 import sys
-import textwrap
 import threading
 import time
+import types
 import uuid
 import winreg
 from ctypes import wintypes as W
@@ -29,7 +29,7 @@ import hid
 import pystray
 from PIL import Image, ImageDraw, ImageFont
 
-__version__ = '1.3.0'  # the exe's file properties take it from here (build.py)
+__version__ = '1.4.0'  # the exe's file properties take it from here (build.py)
 
 # --- battery ---------------------------------------------------------------------------------
 APPLE = (0x004C, 0x05AC)  # vendor ID over Bluetooth, over USB
@@ -292,15 +292,14 @@ def show(icon, state, name):
         icon.notify(f'{name} has {state[0]}% left. Connect the cable to charge it.', 'Low Battery')
     elif charged(was, state, full):
         icon.notify(f'{name} is at 100%.', 'Fully Charged')
-    elif first and not settings['hinted']:  # Windows 11 hides new tray icons; never sent over a battery alert
-        icon.notify("If it's under Show hidden icons (^), drag it onto the taskbar to keep it in view. "
-                    'Click it for settings and the key guide.', 'Battery Level Is in the Taskbar')
-        settings['hinted'] = True
-        save_settings()
-    if not settings['keys_offered'] and globe_keys() is False:  # by itself, once: nobody has to find it
+    if first and not settings['hinted']:  # the first time, one window leads the way
+        open_window(Setup(everything=True).page)
+    elif not settings['keys_offered'] and globe_keys() is False:  # by itself, once: nobody has to find it
         settings['keys_offered'] = True
         save_settings()
-        threading.Thread(target=turn_on_keys, args=(icon,), daemon=True).start()
+        open_window(Setup().page)
+    elif first and '--show' in sys.argv:  # just installed or updated: say that it's here
+        open_window(home_page)
 
 
 SETTINGS = os.path.join(os.environ.get('APPDATA', '.'), 'MagicKeyboard', 'settings.json')
@@ -354,7 +353,7 @@ def launch():
 def autostart(enable=None):
     """Whether it really starts with Windows (Task Manager or Settings can turn the entry off), or turn it on / off."""
     access = winreg.KEY_READ | winreg.KEY_SET_VALUE
-    with (winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, 0, access) as k,
+    with (winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN, 0, access) as k,  # a new account may not have it yet
           winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, APPROVED, 0, access) as approved):
         if enable is None:
             try:
@@ -386,85 +385,8 @@ def quit_app(icon):
     icon.stop()
 
 
-def guide(s, keys_on=False):
-    """The Key Guide for settings s: (main instruction, the keys as they're set now, what the other settings do).
-    keys_on: the Globe and Touch ID keys are turned on."""
-    fkeys = ('F1 F2: screen brightness.\n' if VK_F1 in TOP_ROW else '') + FKEYS + (
-        '\nRight Option+F-key types the plain F-key (F5 refresh).' if s['fn'] else '')
-    sections = [(f'Command Key: {label}', text + '\n' + lock + ' locks the PC.', s['command'] == mode)
-                for mode, (label, text, lock) in MODES.items()]
-    sections += [('Use F1–F12 as Special Keys', fkeys, s['media']), ('Use Right Option as Fn', FN, s['fn'])]
-    (title, text, _), = (sec for sec in sections[:3] if sec[2])  # the Command Key in use heads the dialog
-    if keys_on:
-        sections[3:3] = [
-            ('Globe Key', f"Tap: {ACTIONS[s['globe']][0]}.\nHold with Delete: forward delete.\n"
-             'Hold with arrows: Home, End, Page Up, Page Down.\n'
-             f"Hold with an F-key: the {'plain F-key (F5 refresh)' if s['media'] else 'special key'}.", True),
-            ('Touch ID Key', f"Press: {ACTIONS[s['touch']][0]}.", True)]
-    now = [text] + [head + '\n' + textwrap.indent(body, '      ') for head, body, on in sections[3:] if on]
-    other = [head + '\n' + textwrap.indent(body, '      ') for head, body, on in sections if not on]
-    return title, '\n\n'.join(now), '\n\n'.join(other)
-
-
-class TASKDIALOGCONFIG(ctypes.Structure):
-    _pack_ = 1  # commctrl.h packs it
-    _fields_ = [('cbSize', W.UINT), ('hwndParent', W.HWND), ('hInstance', W.HINSTANCE), ('dwFlags', ctypes.c_int),
-                ('dwCommonButtons', ctypes.c_int), ('pszWindowTitle', W.LPCWSTR), ('hMainIcon', W.HICON),
-                ('pszMainInstruction', W.LPCWSTR), ('pszContent', W.LPCWSTR), ('cButtons', W.UINT),
-                ('pButtons', ctypes.c_void_p), ('nDefaultButton', ctypes.c_int), ('cRadioButtons', W.UINT),
-                ('pRadioButtons', ctypes.c_void_p), ('nDefaultRadioButton', ctypes.c_int),
-                ('pszVerificationText', W.LPCWSTR), ('pszExpandedInformation', W.LPCWSTR),
-                ('pszExpandedControlText', W.LPCWSTR), ('pszCollapsedControlText', W.LPCWSTR),
-                ('hFooterIcon', W.HICON), ('pszFooter', W.LPCWSTR), ('pfCallback', ctypes.c_void_p),
-                ('lpCallbackData', ctypes.c_ssize_t), ('cxWidth', W.UINT)]
-
-
-class TASKDIALOG_BUTTON(ctypes.Structure):
-    _pack_ = 1
-    _fields_ = [('nButtonID', ctypes.c_int), ('pszButtonText', W.LPCWSTR)]
-
-
-def dialog(window, title, text, action=None, more=None, footer=None, leave=0x8):
-    """A task dialog, which Esc closes and screen readers read: a Close button, or `action` and Cancel (leave=0x20:
-    and Close). True if `action` was chosen. more: (label, text) behind a disclosure."""
-    label, extra = more or (None, None)
-    button, pressed = TASKDIALOG_BUTTON(1, action), ctypes.c_int()  # 1: IDOK, as the message box returns
-    try:
-        ctypes.windll.comctl32.TaskDialogIndirect(ctypes.byref(TASKDIALOGCONFIG(
-            ctypes.sizeof(TASKDIALOGCONFIG), dwFlags=0x8, dwCommonButtons=leave if action else 0x20,
-            cButtons=1 if action else 0, pButtons=ctypes.addressof(button), pszWindowTitle=window,
-            pszMainInstruction=title, pszContent=text, pszExpandedInformation=extra, pszExpandedControlText=label,
-            pszFooter=footer)), ctypes.byref(pressed), None, None)
-        return pressed.value == 1
-    except AttributeError:  # no Common Controls 6 (a python.exe without its manifest): a plain message box
-        body = '\n\n'.join(filter(None, (title, text, extra, footer)))
-        return user32.MessageBoxW(None, body, window, 0x10001 if action else 0x10000) == 1 and bool(action)
-
-
-def show_guide(title, now, other, footer):
-    dialog('Key Guide', title, now, more=('Other Settings', other), footer=footer)
-
-
-def about():
-    """The version, and the licences of what the exe is built from, which build.py puts inside it."""
-    licences = os.path.join(getattr(sys, '_MEIPASS', ''), 'LICENSES.txt')
-    if dialog('About', 'Sugma Board', f'Version {__version__}, for Magic Keyboard on Windows\n'
-              'Free and open source, under the MIT License.\n\n'
-              'An independent project, not affiliated with Apple Inc.',
-              'View Licenses' if os.path.exists(licences) else None, leave=0x20):
-        os.startfile(licences)
-
-
-def key_guide(icon, item):
-    old, pid = user32.FindWindowW('#32770', 'Key Guide'), W.DWORD()
-    if old and user32.GetWindowThreadProcessId(old, ctypes.byref(pid)) and pid.value == os.getpid():
-        user32.PostMessageW(old, 0x10, 0, 0)  # WM_CLOSE: one at a time, and never out of date with the menu
-    # its own thread: menu callbacks run on the hook's thread, and Windows drops a hook that stops answering
-    on = globe_keys()
-    footer = ("Touch ID can't sign you in to Windows. On a USB cable the keyboard only charges and stays on Bluetooth." if on else
-              'The Globe and Touch ID keys are off. You can turn them on in the menu.' if on is False else
-              "Windows can't see the Globe and Touch ID keys on this connection.")
-    threading.Thread(target=show_guide, args=(*guide(settings, bool(on)), footer), daemon=True).start()
+def key_guide(*_):
+    open_window(guide_page)
 
 
 # --- Globe and Touch ID keys -------------------------------------------------------------------
@@ -611,60 +533,29 @@ def set_globe_keys(on):
         pnputil('/scan-devices')  # a keyboard on the cable is set up over USB again
 
 
-def ask_admin(on):
-    """Start set_globe_keys as administrator; False if the UAC prompt was declined."""
+class SHELLEXECUTEINFOW(ctypes.Structure):
+    _fields_ = [('cbSize', W.DWORD), ('fMask', W.ULONG), ('hwnd', W.HWND), ('lpVerb', W.LPCWSTR), ('lpFile', W.LPCWSTR),
+                ('lpParameters', W.LPCWSTR), ('lpDirectory', W.LPCWSTR), ('nShow', ctypes.c_int), ('hInstApp', W.HINSTANCE),
+                ('lpIDList', ctypes.c_void_p), ('lpClass', W.LPCWSTR), ('hkeyClass', W.HKEY), ('dwHotKey', W.DWORD),
+                ('hIcon', W.HANDLE), ('hProcess', W.HANDLE)]
+
+
+def change_keys(on):
+    """Have set_globe_keys run as administrator, and wait for it: 'done', 'declined' (the UAC prompt) or 'failed'."""
+    global let_go_until
     exe, *args = launch()
     args = ' '.join([f'"{a}"' for a in args] + ['--globe-keys', 'on' if on else 'off'])
-    return shell32.ShellExecuteW(None, 'runas', exe, args, None, 1) > 32
-
-
-asking = threading.Lock()  # one offer at a time: it opens by itself, and from the menu
-
-
-def turn_on_keys(icon):
-    """Offer to turn the two keys on, then do all of it: what Windows needs changed, and starting with Windows."""
-    if not asking.acquire(blocking=False):
-        return
-    try:
-        if dialog('Sugma Board', 'Turn on the Globe and Touch ID keys?',
-                  f"Globe: tap for {ACTIONS[settings['globe']][0]}, hold for Fn.\n"
-                  f"Touch ID: {ACTIONS[settings['touch']][0]}. It can't sign you in to Windows.\n"
-                  'You can change both, or turn them off, in the menu.\n\n'
-                  'The keyboard stays on Bluetooth. A USB cable only charges it.\n'
-                  'This app starts with Windows, so the keys keep working.\n\n'
-                  'Windows will ask for permission once.\nThe keyboard disconnects for a few seconds.', 'Turn On'):
-            change_keys(icon, True)
-    finally:
-        asking.release()
-
-
-def change_keys(icon, on):
-    global let_go_until
-    if not ask_admin(on):
-        return
-    let_go_until = time.monotonic() + 8
-    settings['keys_offered'] = not on  # once on, offer again if pairing the keyboard again turns them off
+    info = SHELLEXECUTEINFOW(ctypes.sizeof(SHELLEXECUTEINFOW), 0x40, None, 'runas', exe, args, None, 1)  # NOCLOSEPROCESS
+    if not shell32.ShellExecuteExW(ctypes.byref(info)):
+        return 'declined'
+    let_go_until = time.monotonic() + 60
+    kernel32.WaitForSingleObject(info.hProcess, 60000)
+    kernel32.CloseHandle(info.hProcess)
+    let_go_until = 0.0
+    done = bool(globe_keys()) is on and not charge_only_left()
+    settings['keys_offered'] = not (on and done)  # once on, offer again if pairing the keyboard again turns them off
     save_settings()
-    done = lambda: bool(globe_keys()) is on and not charge_only_left()
-    while time.monotonic() < let_go_until + 30 and not (
-            time.monotonic() > let_go_until and done() and (kbd or not on)):
-        time.sleep(1)  # until it is changed, and the keyboard is back
-    if not done():
-        settings['keys_offered'] = True  # it failed: don't keep asking
-        save_settings()
-        icon.notify('Try again from the menu.', "Globe and Touch ID Keys Couldn't Be Turned " + ('On' if on else 'Off'))
-    elif not on:
-        icon.notify('The keyboard works over a USB cable again.', 'Globe and Touch ID Keys Are Off')
-    else:
-        try:
-            autostart(True)
-        except OSError:  # the keys work; Start with Windows in the menu shows that it is off
-            pass
-        if kbd:
-            icon.notify(f"Tap Globe for {ACTIONS[settings['globe']][0]}. To change either key, click this icon.",
-                        'Globe and Touch ID Keys Are On')
-        else:
-            icon.notify('Unplug the cable and plug it back in, or turn the keyboard off and on.', 'One Last Step')
+    return 'done' if done else 'failed'
 
 
 # --- keys ------------------------------------------------------------------------------------
@@ -705,18 +596,13 @@ TOP_ROW = {VK_F1: DIM, VK_F2: BRIGHTEN, VK_F3: (VK_LWIN, VK_TAB), VK_F4: (VK_LWI
            VK_F7: VK_PREV_TRACK, VK_F8: VK_PLAY_PAUSE, VK_F9: VK_NEXT_TRACK,
            VK_F10: VK_VOLUME_MUTE, VK_F11: VK_VOLUME_DOWN, VK_F12: VK_VOLUME_UP}
 NAV = {VK_PRIOR, VK_NEXT, VK_END, VK_HOME, VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_INSERT, VK_DELETE}
-# The Key Guide's text (guide()); MODES also labels the Command Key menu. Each mode: (label, what it does, lock keys)
-MODES = {'alt': ('Alt (Windows Layout)', 'Command is Alt, Option is the Windows key.', 'Option+L'),
-         'ctrl': ('Ctrl (Mac Shortcuts)', 'Command+C, V, Z, W and the rest work as on a Mac.\n'
-                  'Command+Tab switches apps. Command+Q quits.\n'
-                  'Command+Left / Right: start / end of the line.\n'
-                  'Command+Up / Down: top / bottom.\n'
-                  'Option+Left / Right / Delete: a word at a time.\n'
-                  'Control is the Windows key. Control+Tab: next tab.', 'Control+L'),
-         'win': ('Windows (No Change)', 'Every key does what Windows says it does.', 'Command+L')}
-FKEYS = 'F3 Task View, F4 Search, F5 Voice Typing,\nF6 Notifications, F7–F9 media, F10 mute, F11 F12 volume.'
-FN = ('Right Option+Delete: forward delete.\nRight Option+arrows: Home, End, Page Up, Page Down.\n'
-      'Turn it off if you type with AltGr.')
+MODES = {  # Command Key: (label in the menu, what guide() says)
+    'alt': ('Like a PC (Alt)', [('Command', 'Alt'), ('Option', 'Windows key'), ('Option+L', 'Lock PC')]),
+    'ctrl': ('Like a Mac (Ctrl)', [
+        ('Command+C, V, Z', 'Copy, paste, undo'), ('Command+Tab', 'Switch apps'), ('Command+Q', 'Quit'),
+        ('Command+arrows', 'Start, end, top, bottom'), ('Option+arrows', 'A word at a time'), ('Control', 'Windows key'),
+        ('Control+L', 'Lock PC')]),
+    'win': ('No Change', [('Command', 'Windows key'), ('Option', 'Alt'), ('Command+L', 'Lock PC')])}
 
 
 def tap(keys):
@@ -724,14 +610,14 @@ def tap(keys):
     return tuple((k, True) for k in keys) + tuple((k, False) for k in reversed(keys))
 
 
-ACTIONS = {  # the choices for the Globe and Touch ID keys: (label, what decide() returns)
-    'emoji': ('Emoji Panel', tap((VK_LWIN, VK_OEM_PERIOD))),
-    'browser': ('Web Browser', BROWSER),
-    'language': ('Next Input Language', tap((VK_LWIN, VK_SPACE))),
-    'dictation': ('Voice Typing', tap((VK_LWIN, VK_H))),
-    'screenshot': ('Screenshot', tap((VK_LWIN, VK_LSHIFT, VK_S))),
-    'lock': ('Lock PC', LOCK),
-    'none': ('Do Nothing', 0)}
+ACTIONS = {  # the choices for the Globe and Touch ID keys: (label, what decide() returns, in a sentence)
+    'emoji': ('Emoji Panel', tap((VK_LWIN, VK_OEM_PERIOD)), 'opens emoji'),
+    'browser': ('Web Browser', BROWSER, 'opens your browser'),
+    'language': ('Next Input Language', tap((VK_LWIN, VK_SPACE)), 'switches language'),
+    'dictation': ('Voice Typing', tap((VK_LWIN, VK_H)), 'types what you say'),
+    'screenshot': ('Screenshot', tap((VK_LWIN, VK_LSHIFT, VK_S)), 'takes a screenshot'),
+    'lock': ('Lock PC', LOCK, 'locks the PC'),
+    'none': ('Do Nothing', 0, 'does nothing')}
 
 
 def hand_off(held, key, to):
@@ -850,8 +736,6 @@ user32.LockWorkStation.restype = W.BOOL
 user32.GetForegroundWindow.restype = W.HWND
 user32.GetClassNameW.argtypes = (W.HWND, W.LPWSTR, ctypes.c_int)
 shell32 = ctypes.WinDLL('shell32')
-shell32.ShellExecuteW.argtypes = (W.HWND, W.LPCWSTR, W.LPCWSTR, W.LPCWSTR, W.LPCWSTR, ctypes.c_int)
-shell32.ShellExecuteW.restype = ctypes.c_ssize_t
 user32.MessageBoxW.argtypes = (W.HWND, W.LPCWSTR, W.LPCWSTR, W.UINT)
 user32.FindWindowW.argtypes = (W.LPCWSTR, W.LPCWSTR)
 user32.FindWindowW.restype = W.HWND
@@ -861,6 +745,8 @@ user32.CreateIconFromResourceEx.argtypes = (ctypes.c_char_p, W.DWORD, W.BOOL, W.
 user32.CreateIconFromResourceEx.restype = W.HICON
 user32.MonitorFromPoint.argtypes = (W.POINT, W.DWORD)
 user32.MonitorFromPoint.restype = W.HANDLE
+user32.GetMonitorInfoW.argtypes = (W.HANDLE, ctypes.c_void_p)
+user32.TrackPopupMenuEx.argtypes = (W.HANDLE, W.UINT, ctypes.c_int, ctypes.c_int, W.HWND, ctypes.c_void_p)
 user32.GetSystemMetricsForDpi.argtypes = (ctypes.c_int, W.UINT)
 shcore.GetDpiForMonitor.argtypes = (W.HANDLE, ctypes.c_int, ctypes.POINTER(W.UINT), ctypes.POINTER(W.UINT))
 
@@ -987,8 +873,19 @@ def hook(code, wparam, lparam):
         k = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
         if not k.flags & LLKHF_INJECTED:  # our own SendInput, and other remappers', pass untouched
             down = wparam in (WM_KEYDOWN, WM_SYSKEYDOWN)
+            if listening == 'keys' and k.vkCode in (VK_GLOBE, VK_TOUCH):  # Setup's Press the Globe Key: no emoji, no lock
+                with lock:  # held as swallowed: people rest a finger on Touch ID, and its repeats must not lock the PC
+                    if down:
+                        heard.add(k.vkCode)
+                        held[k.vkCode] = 0
+                    else:
+                        held.pop(k.vkCode, None)
+                return 1
             with lock:
                 out = decide(k.vkCode, down, held, settings)
+                if listening == 'copy' and down and k.vkCode == VK_C:  # Setup's How Do You Copy?
+                    heard.update({'ctrl'} if {VK_LWIN, VK_RWIN} & held.keys() else
+                                 {'alt'} if {VK_LCONTROL, VK_RCONTROL} & held.keys() else ())
             if out != k.vkCode:
                 if out == LOCK:
                     release_all()
@@ -1005,6 +902,667 @@ def hook(code, wparam, lparam):
                     send(out, down)
                 return 1
     return user32.CallNextHookEx(None, code, wparam, lparam)
+
+
+# --- window ----------------------------------------------------------------------------------
+# One window for everything the app has to say. Real Win32 text and buttons, so Narrator, Tab, Enter and Esc work;
+# the picture is drawn at the display's own scale. A page is a dict, worked out again from the app's state ten times
+# a second (App.page), so it moves on by itself when the keyboard connects or a key is pressed.
+WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
+gdi32, dwmapi = ctypes.WinDLL('gdi32'), ctypes.WinDLL('dwmapi')
+
+
+class WNDCLASSW(ctypes.Structure):
+    _fields_ = [('style', W.UINT), ('lpfnWndProc', WNDPROC), ('cbClsExtra', ctypes.c_int), ('cbWndExtra', ctypes.c_int),
+                ('hInstance', W.HINSTANCE), ('hIcon', W.HICON), ('hCursor', W.HANDLE), ('hbrBackground', W.HBRUSH),
+                ('lpszMenuName', W.LPCWSTR), ('lpszClassName', W.LPCWSTR)]
+
+
+class PAINTSTRUCT(ctypes.Structure):
+    _fields_ = [('hdc', W.HDC), ('fErase', W.BOOL), ('rcPaint', W.RECT), ('fRestore', W.BOOL), ('fIncUpdate', W.BOOL),
+                ('rgbReserved', ctypes.c_byte * 32)]
+
+
+class DRAWITEMSTRUCT(ctypes.Structure):
+    _fields_ = [('CtlType', W.UINT), ('CtlID', W.UINT), ('itemID', W.UINT), ('itemAction', W.UINT), ('itemState', W.UINT),
+                ('hwndItem', W.HWND), ('hDC', W.HDC), ('rcItem', W.RECT), ('itemData', ctypes.c_size_t)]
+
+
+for lib, name, result, *args in (
+        (user32, 'RegisterClassW', W.ATOM, ctypes.POINTER(WNDCLASSW)),
+        (user32, 'CreateWindowExW', W.HWND, W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+         ctypes.c_int, W.HWND, W.HANDLE, W.HINSTANCE, ctypes.c_void_p),
+        (user32, 'DefWindowProcW', ctypes.c_ssize_t, W.HWND, W.UINT, W.WPARAM, W.LPARAM),
+        (user32, 'SendMessageW', ctypes.c_ssize_t, W.HWND, W.UINT, W.WPARAM, W.LPARAM),
+        (user32, 'DestroyWindow', W.BOOL, W.HWND), (user32, 'SetFocus', W.HWND, W.HWND), (user32, 'GetFocus', W.HWND),
+        (user32, 'SetForegroundWindow', W.BOOL, W.HWND), (user32, 'ShowWindow', W.BOOL, W.HWND, ctypes.c_int),
+        (user32, 'IsDialogMessageW', W.BOOL, W.HWND, ctypes.POINTER(W.MSG)),
+        (user32, 'InvalidateRect', W.BOOL, W.HWND, ctypes.c_void_p, W.BOOL),
+        (user32, 'BeginPaint', W.HDC, W.HWND, ctypes.POINTER(PAINTSTRUCT)),
+        (user32, 'EndPaint', W.BOOL, W.HWND, ctypes.POINTER(PAINTSTRUCT)),
+        (user32, 'FillRect', ctypes.c_int, W.HDC, ctypes.POINTER(W.RECT), W.HBRUSH),
+        (user32, 'DrawTextW', ctypes.c_int, W.HDC, W.LPCWSTR, ctypes.c_int, ctypes.POINTER(W.RECT), W.UINT),
+        (user32, 'GetDC', W.HDC, W.HWND), (user32, 'ReleaseDC', ctypes.c_int, W.HWND, W.HDC),
+        (user32, 'WindowFromPoint', W.HWND, W.POINT), (user32, 'LoadCursorW', W.HANDLE, W.HINSTANCE, ctypes.c_void_p),
+        (user32, 'SetTimer', ctypes.c_size_t, W.HWND, ctypes.c_size_t, W.UINT, ctypes.c_void_p),
+        (user32, 'NotifyWinEvent', None, W.DWORD, W.HWND, W.LONG, W.LONG),
+        (user32, 'SetWindowPos', W.BOOL, W.HWND, W.HWND, *[ctypes.c_int] * 4, W.UINT),
+        (gdi32, 'CreateSolidBrush', W.HBRUSH, W.COLORREF), (gdi32, 'DeleteObject', W.BOOL, W.HANDLE),
+        (gdi32, 'SelectObject', W.HANDLE, W.HDC, W.HANDLE), (gdi32, 'SetTextColor', W.COLORREF, W.HDC, W.COLORREF),
+        (gdi32, 'SetBkMode', ctypes.c_int, W.HDC, ctypes.c_int),
+        (gdi32, 'SetDIBitsToDevice', ctypes.c_int, W.HDC, *[ctypes.c_int] * 2, *[W.DWORD] * 2, *[ctypes.c_int] * 2,
+         *[W.UINT] * 2, ctypes.c_char_p, ctypes.c_void_p, W.UINT),
+        (gdi32, 'CreateFontW', W.HANDLE, *[ctypes.c_int] * 5, *[W.DWORD] * 8, W.LPCWSTR),
+        (dwmapi, 'DwmSetWindowAttribute', ctypes.c_long, W.HWND, W.DWORD, ctypes.c_void_p, W.DWORD)):
+    getattr(lib, name).argtypes, getattr(lib, name).restype = args, result
+
+LOOKS = {  # window, picture, text, quieter text, key, its edge, accent, text on it, accent as text; each pair clears 4.5:1
+    'light': ((255, 255, 255), (243, 243, 245), (0, 0, 0), (90, 90, 95), (255, 255, 255), (208, 208, 213),
+              (10, 100, 235), (255, 255, 255), (0, 88, 208)),
+    'dark': ((30, 30, 32), (42, 42, 45), (255, 255, 255), (180, 180, 186), (66, 66, 70), (92, 92, 97),
+             (10, 100, 235), (255, 255, 255), (120, 182, 255))}
+
+
+def look():
+    """The window's colours: the apps' light or dark, or a Contrast theme's own."""
+    if contrast():
+        window, text, face, face_text, mark, mark_text, link = (
+            (c & 255, c >> 8 & 255, c >> 16 & 255) for c in map(user32.GetSysColor, (5, 8, 15, 18, 13, 14, 26)))
+        return window, window, text, text, face, face_text, mark, mark_text, link
+    return LOOKS['light' if light_apps() else 'dark']
+
+
+def light_apps():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as k:
+            return winreg.QueryValueEx(k, 'AppsUseLightTheme')[0] == 1
+    except OSError:
+        return True
+
+
+def tile(n):
+    """The app's icon, n pixels wide: the tray's bolt on a dark tile."""
+    big = Image.new('RGBA', (1024, 1024))
+    d, pts = ImageDraw.Draw(big), [(128 + x * 24, 128 + y * 24) for x, y in BOLT]
+    d.rounded_rectangle((32, 32, 991, 991), 224, fill=(28, 28, 30))
+    d.polygon(pts, fill='white')
+    d.line(pts + pts[:1], fill='white', width=40, joint='curve')  # rounded corners, as in the tray
+    return big.resize((n, n), Image.LANCZOS)
+
+
+ROWS = [[14.5 / 14] * 14, [1] * 13 + [1.5], [1.5] + [1] * 13, [1.75] + [1] * 11 + [1.75], [2.25] + [1] * 10 + [2.25],
+        [1, 1, 1, 1.25, 5, 1.25, 1, 1, 1, 1]]  # a Magic Keyboard's keys, in key widths
+
+
+def picture(kind, w, h, c, scale):
+    """The picture at the top of a page, w×h pixels. kind: (name, *what it shows)."""
+    S = 3  # drawn 3x and averaged down, for smooth edges
+    window, back, text, quiet, key, edge, accent, on_accent, _ = c
+    img = Image.new('RGB', (w * S, h * S), back)
+    d, u = ImageDraw.Draw(img), scale * S  # u: one 96-dpi pixel
+    name, *shows = kind
+    font = lambda px, bold=False: ImageFont.truetype('seguisb.ttf' if bold else 'segoeui.ttf', round(px * u))
+
+    def cap(x, y, size, fill, line, label=None, icon=None, wide=1.0):
+        half = size / 2 * u
+        d.rounded_rectangle((x - half * wide, y - half, x + half * wide, y + half), size * .19 * u, fill=fill,
+                            outline=line, width=max(round(1.2 * u), 1))
+        ink, r, lw = on_accent if fill == accent else text, size * .23 * u, max(round(size * .035 * u), 1)
+        if label:
+            d.text((x, y), label, font=ImageFont.truetype('seguisym.ttf', round(size * .42 * u)) if label == '⌘'
+                   else font(size * (.34 if len(label) == 1 else .25), True), fill=ink, anchor='mm')
+        elif icon == 'globe':
+            for ax, ay in ((r, r), (r * .45, r)):
+                d.ellipse((x - ax, y - ay, x + ax, y + ay), outline=ink, width=lw)
+            for dy, dx in ((0, r), (-r * .5, r * .86), (r * .5, r * .86)):
+                d.line((x - dx, y + dy, x + dx, y + dy), fill=ink, width=lw)
+        elif icon == 'touch':
+            d.ellipse((x - r * 1.15, y - r * 1.15, x + r * 1.15, y + r * 1.15), outline=ink, width=lw)
+        elif icon == 'tick':
+            d.line([(x - r, y), (x - r * .25, y + r * .75), (x + r, y - r * .7)], fill=ink, width=lw * 2, joint='curve')
+
+    cx, cy = w * S / 2, h * S / 2
+    if name == 'keyboard':  # shows: {'globe' or 'touch': 'ask', 'quiet' or 'done'}
+        kw, gap, rh = 24.5 * u, 3 * u, 19.5 * u
+        small = dict(fill=back if key == window else key, outline=edge, width=max(round(.7 * u), 1))
+        left, y = cx - 14.5 * kw / 2, cy - 3 * rh
+        d.rounded_rectangle((left - 7 * u, y - 7 * u, left + 14.5 * kw + 4 * u, y + 6 * rh + 4 * u), 9 * u, fill=window, outline=edge,
+                            width=max(round(u), 1))
+        for i, row in enumerate(ROWS):
+            x = left
+            for j, units in enumerate(row):
+                box = [x, y, x + units * kw - gap, y + rh - gap]
+                if i == 5 and j == 8:  # up over down
+                    mid = (box[1] + box[3]) / 2
+                    d.rounded_rectangle((box[0], box[1], box[2], mid - u), 2 * u, **small)
+                    box[1] = mid + u
+                d.rounded_rectangle(box, 3.5 * u, **small)
+                x += units * kw
+            y += rh
+        for which, x, y in (('globe', left + kw / 2, cy + 2.45 * rh), ('touch', left + 14 * kw, cy - 2.6 * rh)):
+            state = shows[0].get(which)
+            if state:  # the two keys, enlarged where they are, so people know where to look
+                cap(x, y, 66, *((key, edge) if state == 'quiet' else (accent, accent)),
+                    icon='tick' if state == 'done' else which)
+    elif name == 'copy':  # shows: nothing; the same question as the two buttons
+        for x, label in ((cx - 105 * u, '⌘'), (cx + 105 * u, 'control')):
+            cap(x - 34 * u, cy, 62, key, edge, label)
+            cap(x + 34 * u, cy, 62, key, edge, 'C')
+    elif name == 'taskbar':  # shows: (percent, charging) or None
+        light = sum(back) > 384
+        glyph = render(shows[0], light, None if not contrast() else text, round(104 * u))
+        img.paste(glyph, (round(cx - 52 * u), round(cy - 52 * u)), glyph)
+        d.line([(cx - 122 * u, cy + 6 * u), (cx - 110 * u, cy - 6 * u), (cx - 98 * u, cy + 6 * u)], fill=quiet, width=round(3 * u),
+               joint='curve')
+        for dy, line in ((-14, time.strftime('%H:%M')), (14, time.strftime('%d %b'))):
+            d.text((cx + 150 * u, cy + dy * u), line, font=font(19), fill=quiet, anchor='rm')
+    elif name == 'tile':
+        icon = tile(round(96 * u))
+        img.paste(icon, (round(cx - 48 * u), round(cy - 48 * u)), icon)
+    return img.resize((w, h), Image.LANCZOS)
+
+
+class Window:
+    """Shows page() until it returns None. Pages: title, text, picture, note, rows, progress, and up to two buttons,
+    (label, what it does), the first one filled in."""
+    WIDTH, HEIGHT = 460, 480
+
+    def __init__(self, page, scale=None):
+        self.page, self.scale, self.seen, self.hwnd, self.parts, self.hover = page, scale, None, None, {}, None
+        self.progress = None
+
+    def run(self):
+        """Blocks until closed: give it its own thread, never the hook's."""
+        if not self.scale:
+            dpi = W.UINT(96)
+            try:  # the primary monitor's, where it opens
+                shcore.GetDpiForMonitor(user32.MonitorFromPoint(W.POINT(0, 0), 1), 0, ctypes.byref(dpi), ctypes.byref(W.UINT()))
+            except AttributeError:  # before Windows 8.1
+                pass
+            self.scale = dpi.value / 96
+        self.proc = WNDPROC(self.message)  # kept: Windows calls it as long as the window lives
+        name = f'SugmaBoard{id(self)}'
+        user32.RegisterClassW(ctypes.byref(WNDCLASSW(0, self.proc, 0, 0, None, None, user32.LoadCursorW(None, 32512), None,
+                                                    None, name)))
+        self.hwnd = user32.CreateWindowExW(0, name, 'Sugma Board', 0x02CA0000, 0, 0, 10, 10, None, None, None, None)
+        self.icons = []
+        for big in (0, 1):  # title bar, Alt+Tab
+            png, n = io.BytesIO(), user32.GetSystemMetrics(11 if big else 49)
+            tile(n).save(png, 'PNG')
+            self.icons.append(user32.CreateIconFromResourceEx(png.getvalue(), png.tell(), True, 0x30000, n, n, 0))
+            user32.SendMessageW(self.hwnd, 0x80, big, self.icons[-1])
+        self.tick()
+        user32.ShowWindow(self.hwnd, 5)
+        user32.SetForegroundWindow(self.hwnd)
+        user32.SetTimer(self.hwnd, 1, 100, None)
+        msg = W.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if not user32.IsDialogMessageW(self.hwnd, ctypes.byref(msg)):
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+        for icon in self.icons:
+            user32.DestroyIcon(icon)
+
+    def px(self, n):
+        return round(n * self.scale)
+
+    def tick(self):
+        page, colours = self.page(), look()
+        if page is None:
+            return user32.DestroyWindow(self.hwnd)
+        seen = {**page, 'progress': None, 'buttons': [label for label, _ in page.get('buttons', ())]}, colours
+        moved_on, self.does = self.seen is None or self.seen[0]['title'] != page['title'], [do for _, do in page.get('buttons', ())]
+        if seen != self.seen:  # what people see, not the functions behind it, which are new each time
+            self.seen = seen
+            self.build(page, colours, moved_on)
+        if page.get('progress') != self.progress:
+            self.progress = page.get('progress')
+            bar = W.RECT(0, self.px(196), self.px(self.WIDTH), self.px(200))
+            user32.InvalidateRect(self.hwnd, ctypes.byref(bar), False)
+        point = W.POINT()
+        user32.GetCursorPos(ctypes.byref(point))
+        over = user32.WindowFromPoint(point)
+        if over != self.hover:
+            for hwnd in (over, self.hover):
+                if hwnd in self.parts:
+                    user32.InvalidateRect(hwnd, None, False)
+            self.hover = over
+
+    def font(self, size, weight=400):
+        face = 'Segoe UI Variable Display' if size > 18 else 'Segoe UI Variable Text'  # Windows 10 falls back to Segoe UI
+        return gdi32.CreateFontW(-self.px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face)
+
+    def height(self, text, font, width):
+        dc, box = user32.GetDC(self.hwnd), W.RECT(0, 0, width, 0)
+        old = gdi32.SelectObject(dc, font)
+        user32.DrawTextW(dc, text, -1, ctypes.byref(box), 0x410)  # DT_CALCRECT, DT_WORDBREAK
+        gdi32.SelectObject(dc, old)
+        user32.ReleaseDC(self.hwnd, dc)
+        return box.bottom
+
+    def build(self, page, colours, moved_on):
+        px, width = self.px, page.get('width', self.WIDTH)
+        for hwnd in self.parts:
+            user32.DestroyWindow(hwnd)
+        for handle in getattr(self, 'handles', ()):
+            gdi32.DeleteObject(handle)
+        rgb = lambda c: c[0] | c[1] << 8 | c[2] << 16
+        self.colours, self.parts = colours, {}
+        self.back, title, body, small, strong = self.handles = (
+            gdi32.CreateSolidBrush(rgb(colours[0])), self.font(24, 600), self.font(15), self.font(13), self.font(14, 600))
+        self.button_font = strong
+
+        def put(kind, text, x, y, w, h, font, colour, style, ident=0):
+            hwnd = user32.CreateWindowExW(0, kind, text, 0x50000000 | style, x, y, w, h, self.hwnd, ident, None, None)
+            user32.SendMessageW(hwnd, 0x30, font, 0)
+            self.parts[hwnd] = rgb(colour), text, ident
+            return hwnd
+
+        y, side = px(24), px(36)
+        if 'picture' in page:
+            size = px(width), px(200)
+            self.image = picture(page['picture'], *size, colours, self.scale).tobytes('raw', 'BGRX'), size
+            y += px(200)
+        else:
+            self.image = None
+        inner = px(width) - 2 * side
+        for text, font, colour, gap in ((page['title'], title, colours[2], 8), (page.get('text'), body, colours[2], 14),
+                                        (page.get('note'), small, colours[3], 0)):
+            if text:
+                h = self.height(text, font, inner)
+                head = put('STATIC', text, side, y, inner, h, font, colour, 0x81)  # SS_CENTER, SS_NOPREFIX
+                if font == title:
+                    heading = head
+                y += h + px(gap)
+        if 'columns' in page:  # [[(keys, what they do)]]
+            top, y = y + px(16), 0
+            wide = inner // len(page['columns'])
+            for n, rows in enumerate(page['columns']):
+                x, row_y = side + n * wide, top
+                for keys, does in rows:
+                    h = max(self.height(keys, strong, px(150)), self.height(does, body, wide - px(170)))
+                    put('STATIC', keys, x, row_y, px(150), h, strong, colours[2], 0x80)
+                    put('STATIC', does, x + px(156), row_y, wide - px(170), h, body, colours[3], 0x80)
+                    row_y += h + px(10)
+                y = max(y, row_y)
+        buttons = page.get('buttons', ())
+        y = max(y + px(20), (px(self.HEIGHT) if self.image else 0) - px(24) - px(40 * len(buttons)))
+        for i, (label, _) in enumerate(buttons, 1):
+            tall = i == 1 or page.get('style') == 'equal'
+            put('BUTTON', label, px(width / 2 - 120), y, px(240), px(40 if tall else 32), strong, colours[2],
+                0x1000B, 100 + i)  # WS_TABSTOP, BS_OWNERDRAW
+            y += px(48 if i == 1 else 32)
+        y = max(y + px(24) - px(8) * (len(buttons) == 1), px(self.HEIGHT) if self.image else 0)
+        dark = ctypes.c_int(sum(colours[0]) < 384)
+        dwmapi.DwmSetWindowAttribute(self.hwnd, 20, ctypes.byref(dark), 4)  # DWMWA_USE_IMMERSIVE_DARK_MODE
+        caption = ctypes.c_int(rgb(colours[1] if self.image else colours[0]))
+        dwmapi.DwmSetWindowAttribute(self.hwnd, 35, ctypes.byref(caption), 4)  # DWMWA_CAPTION_COLOR, Windows 11
+        frame, area = W.RECT(0, 0, px(width), y), W.RECT()
+        user32.AdjustWindowRectExForDpi(ctypes.byref(frame), 0x02CA0000, False, 0, round(self.scale * 96))
+        w, h = frame.right - frame.left, frame.bottom - frame.top
+        user32.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0)  # SPI_GETWORKAREA
+        if getattr(self, 'placed', None):  # keep its middle where it is
+            user32.GetWindowRect(self.hwnd, ctypes.byref(area))
+        self.placed = True
+        user32.SetWindowPos(self.hwnd, None, (area.left + area.right - w) // 2, max((area.top + area.bottom - h) // 2, 0),
+                            w, h, 0x14)  # SWP_NOZORDER, SWP_NOACTIVATE
+        user32.InvalidateRect(self.hwnd, None, True)
+        first = next((hwnd for hwnd, part in self.parts.items() if part[2] == 101), None)
+        if first:
+            user32.SetFocus(first)
+        if moved_on:
+            user32.NotifyWinEvent(2, heading, -4, 0)  # EVENT_SYSTEM_ALERT: Narrator reads the new page's title
+
+    def press(self, number):
+        if 0 < number <= len(self.does):
+            self.does[number - 1]()
+            self.tick()
+
+    def message(self, hwnd, msg, wparam, lparam):
+        if msg == 0x113:  # WM_TIMER
+            self.tick()
+        elif msg == 0x111 and wparam >> 16 == 0:  # WM_COMMAND: Esc (2, IDCANCEL), a click or Enter
+            if wparam == 2:
+                user32.DestroyWindow(hwnd)
+            else:  # Enter comes as the first button, whichever has the focus
+                self.press(self.parts.get(user32.GetFocus(), (0, 0, wparam))[2] - 100)
+        elif msg == 0x400:  # DM_GETDEFID
+            return 0x534B0065
+        elif msg == 0x138:  # WM_CTLCOLORSTATIC
+            gdi32.SetTextColor(wparam, self.parts.get(lparam, (0,))[0])
+            gdi32.SetBkMode(wparam, 1)
+            return self.back
+        elif msg == 0x2B:  # WM_DRAWITEM
+            self.draw_button(ctypes.cast(lparam, ctypes.POINTER(DRAWITEMSTRUCT)).contents)
+            return 1
+        elif msg == 0x14:  # WM_ERASEBKGND
+            for box in ((0, self.px(200), 10000, 10000), (self.image[1][0], 0, 10000, 10000)) if self.image else ((0, 0, 10000, 10000),):
+                user32.FillRect(wparam, ctypes.byref(W.RECT(*box)), self.back)  # around the picture, so that doesn't flicker
+            return 1
+        elif msg == 0x0F:  # WM_PAINT
+            ps = PAINTSTRUCT()
+            dc = user32.BeginPaint(hwnd, ctypes.byref(ps))
+            if self.image:
+                self.blit(dc, *self.image, 0, 0)
+                if self.progress is not None:
+                    bar = Image.new('RGB', (self.px(self.WIDTH), self.px(4)), self.colours[5])
+                    bar.paste(self.colours[6], (0, 0, round(bar.width * self.progress), bar.height))
+                    self.blit(dc, bar.tobytes('raw', 'BGRX'), bar.size, 0, self.px(196))
+            user32.EndPaint(hwnd, ctypes.byref(ps))
+        elif msg == 0x02:  # WM_DESTROY
+            user32.PostQuitMessage(0)
+        else:
+            return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+        return 0
+
+    @staticmethod
+    def blit(dc, data, size, x, y):
+        w, h = size
+        header = (ctypes.c_uint32 * 10)(40, w, -h & 0xFFFFFFFF, 1 | 32 << 16)
+        gdi32.SetDIBitsToDevice(dc, x, y, w, h, 0, 0, 0, h, data, header, 0)
+
+    def draw_button(self, item):
+        window, back, text, _, key, edge, accent, on_accent, link = self.colours
+        w, h, first = item.rcItem.right, item.rcItem.bottom, item.CtlID == 101 and not self.seen[0].get('style')
+        lit = item.hwndItem == self.hover or item.itemState & 1  # hovered or pressed
+        fill = tuple(round(a + (b - a) * (.12 if lit else 0)) for a, b in zip(accent, text if sum(window) < 384 else (0, 0, 0)))
+        S, img = 4, Image.new('RGB', (w * 4, h * 4), window)
+        d, r = ImageDraw.Draw(img), h * S / 2
+        if first:
+            d.rounded_rectangle((3 * S, 3 * S, (w - 3) * S - 1, (h - 3) * S - 1), r - 3 * S, fill=fill)
+        elif lit or self.seen[0].get('style') == 'equal':
+            d.rounded_rectangle((3 * S, 3 * S, (w - 3) * S - 1, (h - 3) * S - 1), r - 3 * S, fill=key if lit else back, outline=edge, width=S)
+        if item.itemState & 0x10 and not item.itemState & 0x200:  # focused, and moving by keyboard
+            d.rounded_rectangle((0, 0, w * S - 1, h * S - 1), r, outline=text, width=round(1.5 * self.scale * S))
+        img = img.resize((w, h), Image.LANCZOS)
+        self.blit(item.hDC, img.tobytes('raw', 'BGRX'), img.size, 0, 0)
+        old, ink = gdi32.SelectObject(item.hDC, self.button_font), on_accent if first else link
+        gdi32.SetTextColor(item.hDC, ink[0] | ink[1] << 8 | ink[2] << 16)
+        gdi32.SetBkMode(item.hDC, 1)
+        user32.DrawTextW(item.hDC, self.parts[item.hwndItem][1], -1, ctypes.byref(item.rcItem), 0x825)  # centred, no &
+        gdi32.SelectObject(item.hDC, old)
+
+
+# --- pages -----------------------------------------------------------------------------------
+window, opening = None, threading.Lock()  # one window at a time
+
+
+def open_window(page):
+    """Show a page in the window, or in the one already open."""
+    global window
+    with opening:
+        if window:
+            hear(None)  # the page that was waiting for a key is gone
+            window.page = page
+            return user32.SetForegroundWindow(window.hwnd)
+        window = Window(page)
+
+    def run():
+        global window
+        try:
+            window.run()
+        finally:
+            window = None
+            hear(None)
+    threading.Thread(target=run, daemon=True).start()  # its own thread: Windows drops a hook that stops answering
+
+
+listening, heard = None, set()  # what the open page waits for ('keys' or 'copy'), and what the hook has seen
+
+
+def hear(what):
+    global listening
+    if what != listening:
+        heard.clear()
+        listening = what
+
+
+def opened_again():
+    """The app was opened while it is running: bring its window forward, or show the battery."""
+    if window:
+        user32.SetForegroundWindow(window.hwnd)
+    else:
+        open_window(home_page)
+
+
+def close():
+    window.page = lambda: None
+
+
+def in_taskbar(show=None):
+    """Whether Windows keeps the icon in view instead of behind ^ (None: it hasn't noted this app yet, or is Windows 10),
+    or have it do so."""
+    # shortcut: undocumented, but what Settings > Taskbar itself writes; if it goes, the button for it does too.
+    root, exe = r'Control Panel\NotifyIconSettings', sys.executable.lower()
+    for key in subkeys(winreg.HKEY_CURRENT_USER, root):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf'{root}\{key}', 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as k:
+                if winreg.QueryValueEx(k, 'ExecutablePath')[0].lower() != exe:
+                    continue
+                if show:
+                    winreg.SetValueEx(k, 'IsPromoted', 0, winreg.REG_DWORD, 1)
+                try:
+                    return winreg.QueryValueEx(k, 'IsPromoted')[0] == 1
+                except FileNotFoundError:
+                    return False
+        except OSError:
+            continue
+
+
+BLUETOOTH_SETTINGS = ('Open Bluetooth Settings', lambda: os.startfile('ms-settings:bluetooth'))
+
+
+def connect_page():
+    return dict(title='Connect your Magic Keyboard', picture=('keyboard', {}),
+                text='Turn it on, then add it in Bluetooth settings.',
+                note='This moves on by itself once it’s connected.', buttons=[BLUETOOTH_SETTINGS])
+
+
+class Setup:
+    """The first minutes: connect, turn the two keys on, press them, choose how to copy, and see where the battery is.
+    One idea and one main button per page. everything=False: only the two keys; on=False: turn them off."""
+
+    def __init__(self, everything=False, on=True):
+        self.everything, self.on, self.step, self.since = everything, on, 'start' if on else 'ask', time.monotonic()
+        self.cable = False  # carry on with only a cable
+        self.pressed = 0, 0.0  # how many of the two keys, and when the last one was
+
+    def cable_page(self):
+        return dict(title='Connect over Bluetooth', picture=('keyboard', {}),
+                    text='Unplug the cable, turn the keyboard off and on,\nthen add it in Bluetooth settings.',
+                    note='Over a cable, Windows can’t show the battery.',
+                    buttons=[BLUETOOTH_SETTINGS, ('Use the Cable', lambda: setattr(self, 'cable', True))])
+
+    def go(self, step):
+        self.step, self.since = step, time.monotonic()
+        hear({'try': 'keys', 'copy': 'copy'}.get(step))
+
+    def change(self):
+        self.go('wait')
+
+        def run():
+            try:
+                result = change_keys(self.on)
+            except OSError:
+                result = 'failed'
+            if result == 'done' and self.on:
+                self.start_with_windows()  # now, in case the window is closed before the end
+            self.go({'done': 'back' if self.on else 'off'}.get(result, result))
+        threading.Thread(target=run, daemon=True).start()
+
+    def start_with_windows(self):
+        try:
+            autostart(True)
+        except OSError:  # Start with Windows in the menu shows that it is off
+            pass
+
+    def copies(self, command):
+        settings['command'] = command
+        save_settings()
+        self.go('done')
+
+    def page(self):
+        waited, keyboard = time.monotonic() - self.since, lambda **keys: ('keyboard', keys)
+        if self.step == 'start':
+            on = globe_keys()
+            if on is None and not kbd and not (cabled and self.cable):
+                return self.cable_page() if cabled else connect_page()
+            settings.update(hinted=True, keys_offered=True)
+            save_settings()
+            self.go({False: 'ask', True: 'try'}.get(on) or ('copy' if self.everything else 'done'))
+        if self.step == 'ask' and self.on:
+            return dict(title='Turn on two more keys', picture=keyboard(globe='quiet', touch='quiet'),
+                        text=f"Globe {ACTIONS[settings['globe']][2]}. Touch ID {ACTIONS[settings['touch']][2]}.",
+                        note='Windows will ask for permission. Choose Yes.\n'
+                             'The keyboard stays on Bluetooth. A cable only charges it.\n'
+                             'Sugma Board will open when Windows starts.',
+                        buttons=[('Turn On', self.change), ('Not Now', lambda: self.go('copy' if self.everything else 'end'))])
+        if self.step == 'ask':
+            return dict(title='Turn off the two keys?', picture=keyboard(globe='quiet', touch='quiet'),
+                        text='Globe and Touch ID will do nothing.',
+                        note='Windows will ask for permission. Choose Yes.\nThe keyboard can type over a USB cable again.',
+                        buttons=[('Turn Off', self.change), ('Cancel', close)])
+        if self.step == 'wait' or self.step == 'back' and not kbd and waited < 15:
+            return dict(title='One moment', picture=keyboard(globe='quiet', touch='quiet'),
+                        text='If Windows asks for permission, choose Yes.\nYour keyboard will reconnect by itself.',
+                        progress=round(min(.95, (.6 if self.step == 'back' else 0) + (1 - 2.7 ** (-waited / 8)) * .6), 2))
+        if self.step == 'back':
+            if not kbd:
+                return dict(title='Wake your keyboard', picture=keyboard(globe='quiet', touch='quiet'),
+                            text='Turn it off, then on again.\nIf it’s on a cable, unplug it and plug it back in.')
+            self.go('try')
+        if self.step == 'try':
+            globe, touch, now = VK_GLOBE in heard, VK_TOUCH in heard, time.monotonic()
+            if len(heard) != self.pressed[0]:
+                self.pressed = len(heard), now
+            since = now - max(self.since, self.pressed[1])
+            if globe and touch and since > .9:  # long enough to see the second tick
+                self.go('copy' if self.everything else 'done')
+            else:
+                states = dict(globe='done' if globe else 'ask', touch='done' if touch else 'ask' if globe else 'quiet')
+                title = 'Both keys work' if globe and touch else 'Now press Touch ID' if globe else 'Press the Globe key'
+                text = ('' if globe and touch else 'It’s at the top right.' if globe else 'It’s at the bottom left.')
+                return dict(title=title, picture=keyboard(**states), text=text or 'Nicely done.',
+                            note='Nothing happening? Turn the keyboard off and on, or restart the PC.' if since > 12 else None,
+                            style='plain', buttons=[] if globe and touch else [('Skip', lambda: self.go('copy' if self.everything else 'done'))])
+        if self.step == 'copy':
+            if heard:
+                self.copies(next(iter(heard)))
+            else:
+                return dict(title='How do you copy?', picture=('copy',), style='equal', text='Press it now, or choose one.',
+                            note='Your other shortcuts will follow. You can change this in the menu.',
+                            buttons=[('Command+C, like a Mac', lambda: self.copies('ctrl')),
+                                     ('Control+C, like a PC', lambda: self.copies('alt'))])
+        if self.step == 'done':
+            if not hasattr(self, 'started'):
+                self.started = True
+                self.start_with_windows()
+            return home_page('You’re all set', 'Your battery is by the clock. Click it any time.' if not cabled else
+                             'The app is by the clock. Click it any time.',
+                             'Sugma Board opens when Windows starts.')
+        if self.step == 'off':
+            return dict(title='The two keys are off', picture=keyboard(), text='You can turn them on again in the menu.',
+                        buttons=[('Done', close)])
+        if self.step == 'declined':
+            return dict(title='Windows needs your OK', picture=keyboard(globe='quiet', touch='quiet'),
+                        text='Choose Yes when Windows asks.', note='Nothing has changed so far.',
+                        buttons=[('Try Again', self.change), ('Not Now', lambda: self.go('copy' if self.everything else 'end'))])
+        if self.step == 'failed':
+            return dict(title='That didn’t work', picture=keyboard(globe='quiet', touch='quiet'),
+                        text='Turn the keyboard off and on, then try again.\nIf it still doesn’t work, restart the PC.',
+                        buttons=[('Try Again', self.change), ('Not Now', lambda: self.go('copy' if self.everything else 'end'))])
+        return None
+
+
+def home_page(title=None, text=None, note=None):
+    """The battery, and where to find it. Also what opening the app again shows."""
+    if not title and not kbd and not cabled:
+        if globe_keys() is None:
+            return connect_page()
+        return dict(title='Wake your keyboard', picture=('keyboard', {}), text='Press any key. If nothing happens, turn it on.',
+                    note='This moves on by itself once it’s connected.', buttons=[('Done', close), BLUETOOTH_SETTINGS])
+    level = 'Fully charged' if kbd == (100, True) else f'{kbd[0]}%' + (', charging' if kbd[1] else '') if kbd else 'Connected by cable'
+    hidden = in_taskbar() is False
+    main = (('Always Show It', lambda: in_taskbar(True)) if hidden else
+            ('Turn On Globe and Touch ID', lambda: open_window(Setup().page)) if not title and globe_keys() is False else None)
+    buttons = [main, ('Done', close)] if main else [('Done', close)] if title else [('Done', close), ('Key Guide', key_guide)]
+    notes = ['Windows hides new icons behind the ^ arrow.'] * hidden + [note] * bool(note)
+    return dict(title=title or level, picture=('taskbar', kbd), text=text or eta or 'Click the number by the clock for the menu.',
+                note='\n'.join(notes) or None, buttons=buttons)
+
+
+def guide(s, keys_on):
+    """[(keys, what they do)] for settings s; keys_on: the Globe and Touch ID keys are turned on."""
+    fn = 'Globe' if keys_on else 'Right Option' if s['fn'] else None
+    rows = [(key, ACTIONS[s[which]][2].capitalize().replace('pc', 'PC')) for key, which in (('Globe', 'globe'), ('Touch ID', 'touch'))] if keys_on else []
+    rows += MODES[s['command']][1]
+    if s['media']:
+        rows += [('F1, F2', 'Screen brightness')] if VK_F1 in TOP_ROW else []
+        rows += [('F3, F4', 'Task View, Search'), ('F5, F6', 'Voice Typing, Notifications'), ('F7, F8, F9', 'Back, play, forward'),
+                 ('F10, F11, F12', 'Mute, volume down, up')]
+    if fn:
+        rows += [(f'{fn}+Delete', 'Delete forward'), (f'{fn}+arrows', 'Home, End, Page Up, Page Down')]
+        if s['media'] or keys_on:
+            rows += [(f'{fn}+F5', 'Refresh. Any F-key works' if s['media'] else 'Voice Typing. Any F-key works')]
+    return rows
+
+
+def guide_page():
+    rows = guide(settings, bool(globe_keys()))
+    half = (len(rows) + 1) // 2
+    return dict(title='Your keys', width=780, columns=[rows[:half], rows[half:]], buttons=[('Done', close)])
+
+
+def about_page():
+    """The version, and the licences of what the exe is built from, which build.py puts inside it."""
+    licences = os.path.join(getattr(sys, '_MEIPASS', ''), 'LICENSES.txt')
+    return dict(title='Sugma Board', picture=('tile',), text=f'Version {__version__}',
+                note='For Magic Keyboard on Windows. Free and open source.\nAn independent project, not affiliated with Apple Inc.',
+                buttons=[('Done', close)] + ([('View Licenses', lambda: os.startfile(licences))] if os.path.exists(licences) else []))
+
+
+def other_copies():
+    """{process ID: its tray windows} of the app's other copies, whichever version."""
+    found = {}
+
+    def look_at(hwnd, _):
+        name, pid = ctypes.create_unicode_buffer(128), W.DWORD()
+        user32.GetClassNameW(hwnd, name, 128)
+        if name.value.startswith('MagicKeyboard') and name.value.endswith('SystemTrayIcon'):
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value != os.getpid():
+                found.setdefault(pid.value, []).append(hwnd)
+        return True
+    user32.EnumWindows(ENUMPROC(look_at), 0)
+    return found
+
+
+def close_others():
+    """Ask the app's other copies to quit, and wait until they have."""
+    for pid, windows in other_copies().items():
+        process = kernel32.OpenProcess(0x100000, False, pid)  # SYNCHRONIZE
+        for hwnd in windows:
+            user32.PostMessageW(hwnd, 0x40A, 0, 0)  # pystray's WM_STOP
+        if process:
+            kernel32.WaitForSingleObject(process, 8000)
+            kernel32.CloseHandle(process)
+
+
+def same_program(pid):
+    """Whether that process runs from the same file as this one."""
+    process, path, size = kernel32.OpenProcess(0x1000, False, pid), ctypes.create_unicode_buffer(1024), W.DWORD(1024)
+    if process:
+        kernel32.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(size))
+        kernel32.CloseHandle(process)
+    return path.value.lower() == sys.executable.lower()
+
+
+ENUMPROC = ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
+kernel32.OpenProcess.argtypes, kernel32.OpenProcess.restype = (W.DWORD, W.BOOL, W.DWORD), W.HANDLE
+kernel32.WaitForSingleObject.argtypes = (W.HANDLE, W.DWORD)
+kernel32.CloseHandle.argtypes = (W.HANDLE,)
+kernel32.QueryFullProcessImageNameW.argtypes = (W.HANDLE, W.DWORD, W.LPWSTR, ctypes.POINTER(W.DWORD))
 
 
 # --- main ------------------------------------------------------------------------------------
@@ -1059,7 +1617,7 @@ def selftest():
     assert keys(VK_GLOBE, VK_C, -VK_C, -VK_GLOBE) == [0, VK_C, VK_C, 0]
     assert keys(VK_LSHIFT, VK_GLOBE, -VK_GLOBE, -VK_LSHIFT) == [VK_LSHIFT, 0, 0, VK_LSHIFT] and not h
     assert keys(VK_TOUCH, VK_TOUCH, -VK_TOUCH) == [LOCK, 0, 0] and not h  # once per press
-    for s['globe'], (_, does) in ACTIONS.items():
+    for s['globe'], (_, does, _) in ACTIONS.items():
         s['touch'] = s['globe']
         assert keys(VK_GLOBE, -VK_GLOBE, VK_TOUCH, -VK_TOUCH) == [0, does, does, 0] and not h, s['globe']
     s.update(media=False, fn=False)
@@ -1163,8 +1721,7 @@ def selftest():
     real_keys, test_key = (RUN, APPROVED), r'Software\MagicKeyboardSelftest'  # never the real startup entry
     try:
         globals()['RUN'], globals()['APPROVED'] = test_key + r'\Run', test_key + r'\Approved'
-        winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN).Close()
-        assert not autostart()
+        assert not autostart()  # also on a new account, without the key
         autostart(True)
         assert autostart()
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, APPROVED) as k:
@@ -1231,20 +1788,21 @@ def selftest():
         globals()['PAIRED'], globals()['BLOCKED'], globals()['pnputil'] = real_paired, real_blocked, real_pnputil
     real_save, real_hist, saved_hist = globals()['save_settings'], globals()['save_history'], list(history)
     globals()['save_settings'] = globals()['save_history'] = lambda: None  # never touch the real files
-    real_keys_on, globals()['globe_keys'] = globals()['globe_keys'], lambda: None  # not this PC's keyboard
-    try:  # one notification per reading: low battery before the first-run hint, which waits for a quiet reading
+    names = ('globe_keys', 'open_window', 'change_keys', 'autostart', 'in_taskbar')
+    real_all, opened_pages = {n: globals()[n] for n in names}, []
+    globals().update(globe_keys=lambda: None, open_window=opened_pages.append)  # not this PC's keyboard, and no windows
+    try:  # one notification per reading, low battery first
         for st in ((15, False), (99, True), (100, True)):
             show(Icon, st, 'K')
         assert Icon.notes == ['Low Battery', 'Fully Charged'] and not settings['hinted']
-        globals()['shown'] = None  # a later launch, keyboard off: the hint still shows, once
+        globals()['shown'] = None  # a later launch, keyboard off
         show(Icon, None, None)
         show(Icon, (50, False), 'K')
-        assert Icon.notes[2:] == ['Battery Level Is in the Taskbar'] and settings['hinted']
-        real_turn_on, offers = globals()['turn_on_keys'], queue.SimpleQueue()
-        globals()['globe_keys'], globals()['turn_on_keys'] = lambda: False, offers.put
+        assert len(Icon.notes) == 2 and len(opened_pages) == 2  # each launch until it's been seen; no notification beside it
+        settings['hinted'] = True
+        globals()['globe_keys'] = lambda: False
         show(Icon, (49, False), 'K'), show(Icon, (48, False), 'K')
-        assert offers.get(timeout=5) is Icon and offers.empty() and settings['keys_offered']  # by itself, once
-        globals()['turn_on_keys'] = real_turn_on
+        assert len(opened_pages) == 3 and settings['keys_offered']  # the two keys are offered by themselves, once
         show(Icon, None, CABLE)
         assert cabled and not kbd and status == 'Connected by Cable'  # the key fixes run
         show(Icon, None, None)
@@ -1253,7 +1811,7 @@ def selftest():
         assert history[-1][1:] == [48, False] and len(history) == 6  # one entry per changed reading, none for the dash
         globals()['save_settings'], globals()['save_history'] = real_save, real_hist
         history[:] = saved_hist
-        globals()['globe_keys'] = real_keys_on
+        globals().update(real_all)
     for n in (16, 20, 32):  # the tray's sizes at 100%, 125% and 200%
         for light in (False, True):
             for st in (None, (5, False), (42, False), (100, False), (42, True), (5, True)):
@@ -1267,15 +1825,164 @@ def selftest():
     desert = (61, 61, 61)  # Desert's text colour: low battery and the dash stay solid theme colour, never red
     for st in ((5, False), None, (5, True)):
         assert colours(render(st, False, desert, 20)) == {desert}, st
-    for mode, media, fn in itertools.product(MODES, (False, True), (False, True)):
-        s = {'command': mode, 'media': media, 'fn': fn, 'globe': 'browser', 'touch': 'lock'}
-        title, now, other = guide(s)
-        assert 'Globe' not in now + other and all(t in guide(s, True)[1] for t in ('Tap: Web Browser.', 'Press: Lock PC.'))
-        assert title == f'Command Key: {MODES[mode][0]}' and MODES[mode][1] in now, mode
-        assert all(f'Command Key: {label}' in other for m, (label, _, _) in MODES.items() if m != mode)
-        assert ('Special Keys' in now) == media and ('Special Keys' in other) != media
-        assert ('Right Option as Fn' in now) == fn and ('plain F-key' in now + other) == fn
-    assert ctypes.sizeof(TASKDIALOGCONFIG) == (160 if ctypes.sizeof(ctypes.c_void_p) == 8 else 96)
+    for mode, media, fn, on in itertools.product(MODES, (False, True), (False, True), (False, True)):
+        rows = dict(guide({'command': mode, 'media': media, 'fn': fn, 'globe': 'browser', 'touch': 'lock'}, on))
+        assert (rows.get('Globe') == 'Opens your browser') == on and ('F3, F4' in rows) == media, (mode, media, fn, on)
+        assert ('Globe+Delete' in rows) == on and ('Right Option+Delete' in rows) == (fn and not on)
+        assert MODES[mode][1][-1] in rows.items()  # how to lock
+
+    lum = lambda c: sum(w * (v / 3294.6 if v <= 10 else ((v / 255 + .055) / 1.055) ** 2.4) for v, w in zip(c, (.2126, .7152, .0722)))
+    ratio = lambda a, b: (max(lum(a), lum(b)) + .05) / (min(lum(a), lum(b)) + .05)
+    for name, (window_, back, text, quiet, key, _, accent, on_accent, link) in LOOKS.items():
+        assert min(ratio(text, window_), ratio(quiet, window_), ratio(quiet, back), ratio(link, window_), ratio(link, key),
+                   ratio(on_accent, accent), ratio(text, key)) >= 4.5, name  # WCAG AA for small text
+
+    def walk(setup, *steps):
+        """Press these buttons, or press those keys, and return every page seen on the way."""
+        seen, page = [], setup.page()
+        for do in steps:
+            seen.append(page['title'])
+            if callable(do):
+                do()
+            else:
+                dict(page['buttons'])[do]()
+            for _ in range(100):  # change() works on a thread
+                if setup.step != 'wait':
+                    break
+                time.sleep(.01)
+            page = setup.page()
+        return seen + [page and page['title']], page
+
+    real_kbd, real_cabled, real_settings, real_save = kbd, cabled, dict(settings), globals()['save_settings']
+    results, starts = ['done'], []
+    fake = dict(globe_keys=lambda: False, change_keys=lambda on: results.pop(0), autostart=starts.append, kbd=(80, False),
+                in_taskbar=lambda show=None: None, save_settings=lambda: None)
+    try:
+        globals().update(fake)
+        key = KBDLLHOOKSTRUCT(VK_TOUCH)
+        hear('keys')
+        hook(0, WM_KEYDOWN, ctypes.addressof(key))
+        assert heard == {VK_TOUCH} and decide(VK_TOUCH, True, held, settings) == 0  # still held as Setup moves on: no lock
+        hook(0, 0x101, ctypes.addressof(key))
+        assert not held
+        hear(None)
+
+        def both_keys(setup):
+            heard.update((VK_GLOBE, VK_TOUCH))
+            assert setup.page()['title'] == 'Both keys work'
+            setup.since, setup.pressed = setup.since - 2, (2, setup.pressed[1] - 2)
+        setup = Setup(everything=True)  # a new person: turn on, press both keys, copy like on a Mac
+        seen, _ = walk(setup, 'Turn On', lambda: heard.add(VK_GLOBE), lambda: both_keys(setup), lambda: heard.add('ctrl'))
+        assert seen == ['Turn on two more keys', 'Press the Globe key', 'Now press Touch ID', 'How do you copy?', 'You’re all set'], seen
+        assert settings['command'] == 'ctrl' and starts == [True, True] and listening is None  # as the keys go on, and at the end
+        results[:] = ['declined', 'failed']
+        seen, _ = walk(Setup(everything=True), 'Turn On', 'Try Again', 'Not Now', 'Control+C, like a PC')
+        assert seen[1:] == ['Windows needs your OK', 'That didn’t work', 'How do you copy?', 'You’re all set'], seen
+        assert settings['command'] == 'alt'
+        assert walk(Setup(), 'Not Now')[0] == ['Turn on two more keys', None]  # not a new person: the window just closes
+        results[:] = ['done']
+        assert walk(Setup(on=False), 'Turn Off')[0] == ['Turn off the two keys?', 'The two keys are off']
+        globals().update(globe_keys=lambda: None, kbd=None)  # nothing paired: it waits, then goes on by itself
+        setup, settings['hinted'] = Setup(everything=True), False
+        assert setup.page()['title'] == home_page()['title'] == 'Connect your Magic Keyboard' and not settings['hinted']
+        globals()['globe_keys'] = lambda: True
+        assert home_page()['title'] == 'Wake your keyboard'  # paired but asleep: nothing to pair
+        globals().update(globe_keys=lambda: None, kbd=(80, True))
+        assert setup.page()['title'] == 'How do you copy?' and settings['hinted'] and home_page()['title'] == '80%, charging'
+        class Clock:  # so that waiting takes no time
+            now, sleep = 1000.0, staticmethod(lambda s: None)
+            monotonic, time, strftime = staticmethod(lambda: Clock.now), time.time, time.strftime
+
+        class Now:  # a thread that is done at once
+            def __init__(self, target, daemon=None):
+                self.start = target
+        world, seen_pages, ends, path_state = {}, {}, set(), {}
+
+        def explore(path):
+            """Do what path says from the start, in a made-up PC; return the page it ends on, and what can happen next."""
+            keys_on, link, everything, on, pinned = path[0]
+            hear(None), heard.clear()  # as when a window opens
+            world.update(keys=keys_on, pinned=pinned, result=None)
+
+            def change(on):
+                if world['result'] == 'crash':
+                    raise OSError
+                if world['result'] == 'done':
+                    world['keys'] = on
+                return world['result']
+            globals().update(globe_keys=lambda: world['keys'], change_keys=change, kbd=(80, False) if link == 'bluetooth' else None,
+                             cabled=link == 'cable', in_taskbar=lambda show=None: world.update(pinned=True) if show else world['pinned'])
+            setup = Setup(everything, on)
+            page = setup.page()
+            for what in path[1:]:
+                kind, value = what
+                if kind == 'press':
+                    dict(page['buttons'])[value]()
+                elif kind in ('Turn On', 'Turn Off', 'Try Again'):
+                    world['result'] = value
+                    dict(page['buttons'])[kind]()
+                elif kind == 'link':
+                    globals().update(kbd=(80, False) if value == 'bluetooth' else None, cabled=value == 'cable')
+                    if value == 'paired':
+                        globals().update(kbd=(80, False))
+                        world['keys'] = False
+                elif kind == 'key':
+                    heard.add(value)
+                elif kind == 'wait':
+                    Clock.now += value
+                page = setup.page()
+            if page is None or window.page() is None:
+                return None, []
+            nexts = [('wait', 16)]
+            for label, _ in page.get('buttons', ()):
+                nexts += [(label, end) for end in ('done', 'declined', 'failed', 'crash')] if label in (
+                    'Turn On', 'Turn Off', 'Try Again') else [('press', label)] if label != 'Open Bluetooth Settings' else []
+            nexts += [('link', to) for to in ('bluetooth', 'cable', 'none', 'paired') if to != 'paired' or world['keys'] is None]
+            nexts += [('key', key) for key in {'keys': (VK_GLOBE, VK_TOUCH), 'copy': ('alt', 'ctrl')}.get(listening, ()) if key not in heard]
+            state = (page['title'], setup.step, setup.cable, world['keys'], bool(kbd), cabled, world['pinned'], frozenset(heard), everything, on)
+            assert (listening == 'keys') == (setup.step == 'try') and (listening == 'copy') == (setup.step == 'copy'), path
+            assert len(page['title']) < 28 and len(page.get('buttons', ())) <= 2 and 'picture' in page, page
+            return (state, page), nexts
+        real_time, real_thread, real_window = time, threading.Thread, window
+        try:
+            globals().update(time=Clock, window=types.SimpleNamespace(page=lambda: 1))
+            threading.Thread = Now
+            starts_at = [(k, l, e, o, p) for k in (None, False, True) for l in ('none', 'cable', 'bluetooth') for e, o in (
+                (True, True), (False, True), (False, False)) for p in (None, False) if o or k]
+            queue_, leads = [(start,) for start in starts_at], {}
+            while queue_:
+                path = queue_.pop()
+                window.page = lambda: 1
+                found, nexts = explore(path)
+                state = found and found[0]
+                if len(path) > 1:
+                    leads.setdefault(state, set()).add(path_state[path[:-1]])
+                assert path[-1][0] != 'press' or state != path_state[path[:-1]], ('this button does nothing', path)
+                if state is None:
+                    ends.add(path[-1])
+                    continue
+                path_state[path] = state
+                if state not in seen_pages:
+                    seen_pages[state] = found[1]
+                    queue_ += [path + (what,) for what in nexts]
+        finally:
+            globals().update(time=real_time, window=real_window)
+            threading.Thread = real_thread
+        titles = {page['title'] for page in seen_pages.values()}
+        assert ends and len(titles) >= 14, titles
+        reached, more = {None}, True  # backwards from closing: is there a way out of every state?
+        while more:
+            more = {state for end in list(reached) for state in leads.get(end, ())} - reached
+            reached |= more
+        assert set(seen_pages) <= reached, set(seen_pages) - reached
+        globals().update(globe_keys=lambda: None, kbd=(80, True), cabled=False)
+        for look_, scale in itertools.product(LOOKS.values(), (1, 1.5)):
+            for kind in (('keyboard', dict(globe='ask', touch='done')), ('copy',), ('taskbar', (80, True)), ('taskbar', None), ('tile',)):
+                assert len(picture(kind, 460, 200, look_, scale).getcolors(99999)) > 20, kind
+    finally:
+        globals().update(real_all, kbd=real_kbd, cabled=real_cabled, save_settings=real_save)
+        settings.update(real_settings)
+        hear(None)
     contrast()  # the system call itself must not raise
     assert 8 <= tray_px() <= 256, tray_px()  # asked of Windows, never assumed
     assert len(render((92, True), False, n=32).getchannel('A').getcolors()) > 8  # antialiased, not 1-bit
@@ -1289,11 +1996,16 @@ def selftest():
     assert by_cable([usb]) and not find_keyboard([usb])
     assert not by_cable([dev(0x0321, page=1, use=6), dev(0x0274, 'Apple Internal Keyboard / Trackpad', 0x05AC, 1, 6),
                          dev(0x0265, 'Magic Trackpad', 0x05AC, 1, 6), dev(0x0321, None, 0x05AC, 1, 6)])
+    for scale in (1, 1.25, 2):  # every submenu on one side: room for the widest, or not even for the narrowest
+        for x in range(1000, 1921):
+            room = (1920 - menu_right(x, 1920, scale)) / scale
+            assert (room > 250 or room < 176) and 0 <= menu_right(x, 1920, scale) - x <= 200 * scale, (x, scale)
     opened, real = [], (pystray.Icon._on_notify, globals()['clicked_icon'])
     try:  # a click on the icon while its menu is open closes the menu; the click after that opens it again
 
         class Probe(Tray):
             __del__ = update_menu = lambda self: None  # never initialised as a real icon
+            open_menu = lambda self: opened.append(0x205)
 
         pystray.Icon._on_notify = lambda self, w, l: opened.append(l)
         p, globals()['clicked_icon'] = Probe.__new__(Probe), lambda icon: True
@@ -1309,10 +2021,23 @@ def selftest():
         user32.DestroyIcon(p._icon_handle)
     finally:
         pystray.Icon._on_notify, globals()['clicked_icon'] = real
-    print('selftest ok')
+    print(f'selftest ok: {len(seen_pages)} setup states')
+
+
+def menu_right(x, edge, scale):
+    """Where the menu's right side goes for a click at x. Windows opens each submenu on the right if it fits and on the
+    left if not; ours are 176 to 250 wide at 100%, so between those they would open on different sides."""
+    return x if edge - x >= 320 * scale else max(x, edge - round(140 * scale))
 
 
 class Tray(pystray.Icon):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self._message_handlers.update({
+            0x8001: lambda w, l: opened_again(),  # WM_APP + 1
+            0x11: lambda w, l: 1,  # WM_QUERYENDSESSION: pystray answers 0, which holds up shutting down
+            0x16: lambda w, l: quit_app(self) if w else 0})  # WM_ENDSESSION, also from an installer
+
     closed_by_click = 0.0  # when a click on the icon closed the menu; that click's button-up must not reopen it
 
     def _on_notify(self, wparam, lparam):  # a left click opens the menu too, like a menu bar extra
@@ -1323,10 +2048,26 @@ class Tray(pystray.Icon):
             self.closed_by_click = 0.0  # (bounded: a hidden icon's rect is the ^ button, whose button-up isn't ours)
             return 0
         self.update_menu()  # built as it opens: always current, and never destroyed while open by the battery thread
-        super()._on_notify(wparam, 0x205)  # blocks while the menu is open
+        self.open_menu()  # blocks while the menu is open
         if clicked_icon(self):
             self.closed_by_click = time.monotonic()
         return 0
+
+    def open_menu(self):  # as pystray does it, but for where
+        point, dpi = W.POINT(), W.UINT(96)
+        user32.GetCursorPos(ctypes.byref(point))
+        monitor, info = user32.MonitorFromPoint(point, 2), (ctypes.c_long * 10)(40)  # MONITORINFO; the nearest one
+        user32.GetMonitorInfoW(monitor, info)
+        try:
+            shcore.GetDpiForMonitor(monitor, 0, ctypes.byref(dpi), ctypes.byref(W.UINT()))
+        except AttributeError:  # before Windows 8.1
+            pass
+        menu, actions = self._menu_handle
+        user32.SetForegroundWindow(self._hwnd)  # or a click elsewhere wouldn't close it
+        chosen = user32.TrackPopupMenuEx(menu, 0x128, menu_right(point.x, info[3], dpi.value / 96), point.y,  # right, bottom,
+                                         self._menu_hwnd, None)  # and return the choice
+        if chosen > 0:
+            actions[chosen - 1](self)
 
     def _assert_icon_handle(self):  # the icon at its own size: pystray's saves a 20 px one as a 16 px ICO
         # shortcut: overrides pystray's private loader, and sizes for the system DPI only (a second monitor at
@@ -1341,20 +2082,34 @@ class Tray(pystray.Icon):
 def main():
     if '--selftest' in sys.argv:
         return selftest()
+    load_settings()
     if '--globe-keys' in sys.argv:  # on / off, asking for administrator first if need be
         on = sys.argv[-1] != 'off'
-        return set_globe_keys(on) if shell32.IsUserAnAdmin() else ask_admin(on)
+        return set_globe_keys(on) if shell32.IsUserAnAdmin() else change_keys(on)
+    if '--quit' in sys.argv:  # the installer, before it replaces the files
+        return close_others()
+    if '--uninstall' in sys.argv:  # the uninstaller: leave the PC as it was
+        close_others()
+        while (globe_keys() or charge_only_left()) and change_keys(False) != 'done' and user32.MessageBoxW(
+                None, 'Without permission, a USB cable will still only charge your keyboard.\n\nChoose Retry, then Yes.',
+                'Windows Needs Your OK', 0x10035) == 4:  # Retry / Cancel; 4: Retry
+            pass
+        try:
+            return autostart(False)
+        except OSError:  # it didn't start with Windows
+            return
     try:  # sharp menu, Key Guide and icon at 125% and up; unaware, Windows stretches them like a photo
         user32.SetProcessDpiAwarenessContext(W.HANDLE(-4))  # PER_MONITOR_AWARE_V2, before any window
     except AttributeError:  # before Windows 10 1703: stretched, as before
         pass
     # the names of the mutex, settings folder and Run value are from before 1.3.0: updating keeps the settings and startup
     kernel32.CreateMutexW(None, False, 'Local\\MagicKeyboardBattery')
-    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: say so, or a second double-click seems to do nothing
-        user32.MessageBoxW(None, "Its icon is in the taskbar. If you don't see it, look under Show hidden icons (^).",
-                           'Sugma Board Is Already Running', 0x10040)  # MB_ICONINFORMATION, foreground
-        return
-    load_settings()
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        for pid, windows in other_copies().items():
+            if same_program(pid):  # opened again: show the battery, and where it is
+                user32.AllowSetForegroundWindow(pid)
+                return user32.PostMessageW(windows[0], 0x8001, 0, 0) and user32.PostMessageW(windows[-1], 0x8001, 0, 0)
+        close_others()  # an older version, or a copy elsewhere: this one takes over
     load_history()
     try:
         if autostart():
@@ -1375,40 +2130,38 @@ def main():
         return pystray.Menu(*(
             pystray.MenuItem(label, toggle(key, value), radio=True,
                              checked=lambda item, value=value: settings[key] == value)
-            for value, (label, _) in ACTIONS.items()), pystray.Menu.SEPARATOR, turn_off())
+            for value, (label, *_) in ACTIONS.items()), pystray.Menu.SEPARATOR, turn_off())
 
     def turn_off(**when):
-        return pystray.MenuItem('Turn O&ff Globe and Touch ID Keys…', lambda icon, item: threading.Thread(
-            target=change_keys, args=(icon, False), daemon=True).start(), **when)
+        return pystray.MenuItem('Turn O&ff Globe and Touch ID…', lambda icon, item: open_window(Setup(on=False).page), **when)
 
     menu = pystray.Menu(
         pystray.MenuItem(lambda item: status, None, default=True),  # a bold header: status, not a command
         pystray.MenuItem(lambda item: eta, None, visible=lambda item: bool(eta)),  # not disabled: that grey is 2.7:1
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem('Command Key', pystray.Menu(*(  # three related choices: a submenu (menus.md › Submenus)
-            pystray.MenuItem(label, toggle('command', value), radio=True,
-                             checked=lambda item, value=value: settings['command'] == value)
-            for value, (label, _, _) in MODES.items()))),
-        pystray.MenuItem('Turn On &Globe and Touch ID Keys…', lambda icon, item: threading.Thread(
-            target=turn_on_keys, args=(icon,), daemon=True).start(), visible=lambda item: globe_keys() is False),
+        pystray.MenuItem('Turn On &Globe and Touch ID…', lambda icon, item: open_window(Setup().page),
+                         visible=lambda item: globe_keys() is False),
         turn_off(visible=lambda item: charge_only_left()),  # else the only way back would be pairing it again
         pystray.MenuItem('&Globe Key', key_menu('globe'), visible=lambda item: bool(globe_keys())),
         pystray.MenuItem('Touch &ID Key', key_menu('touch'), visible=lambda item: bool(globe_keys())),
-        pystray.MenuItem('Use F1–F12 as Special Keys', toggle('media'), checked=lambda item: settings['media']),
-        pystray.MenuItem('Use Right &Option as Fn', toggle('fn'),  # &: its own access key, not U again
-                         checked=lambda item: settings['fn']),
+        pystray.MenuItem('Command Key', pystray.Menu(*(  # related choices: a submenu (menus.md › Submenus)
+            pystray.MenuItem(label, toggle('command', value), radio=True,
+                             checked=lambda item, value=value: settings['command'] == value)
+            for value, (label, _) in MODES.items()))),
         pystray.MenuItem('&Key Guide', key_guide),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem('Low Battery Alerts', pystray.Menu(*(
             pystray.MenuItem(label, toggle('alert', value), radio=True,
                              checked=lambda item, value=value: settings['alert'] == value)
             for value, label in ALERTS.items()))),
-        pystray.MenuItem('Blue&tooth Settings…', lambda icon, item: threading.Thread(  # off the hook's thread
-            target=os.startfile, args=('ms-settings:bluetooth',), daemon=True).start()),
-        pystray.MenuItem('Start with Windows', toggle_autostart, checked=lambda item: autostart()),
-        pystray.Menu.SEPARATOR,
-        pystray.MenuItem('A&bout Sugma Board', lambda icon, item: threading.Thread(  # b: A is the time left
-            target=about, daemon=True).start()),
+        pystray.MenuItem('More', pystray.Menu(  # set once, then left alone
+            pystray.MenuItem('Media Keys on F1–F12', toggle('media'), checked=lambda item: settings['media']),
+            pystray.MenuItem('Right Option as Fn', toggle('fn'), checked=lambda item: settings['fn']),
+            pystray.MenuItem('Start with Windows', toggle_autostart, checked=lambda item: autostart()),
+            pystray.MenuItem('Bluetooth Settings…', lambda icon, item: threading.Thread(  # off the hook's thread
+                target=BLUETOOTH_SETTINGS[1], daemon=True).start()),
+            pystray.MenuItem('Set Up Again…', lambda icon, item: open_window(Setup(everything=True).page)),
+            pystray.MenuItem('About Sugma Board', lambda icon, item: open_window(about_page)))),
         pystray.MenuItem('Quit Sugma Board', quit_app),
     )
     icon = Tray('MagicKeyboard', render(None, light_taskbar(), contrast(), tray_px()),

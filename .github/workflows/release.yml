@@ -25,20 +25,22 @@ jobs:
       - run: python build.py
       - uses: actions/attest-build-provenance@v4
         with:
-          subject-path: dist/SugmaBoard.exe
+          subject-path: |
+            dist/SugmaBoardSetup.exe
+            dist/SugmaBoard.exe
       - name: Publish
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
           $v = $env:TAG.TrimStart('v')
-          $hash = (Get-FileHash dist\SugmaBoard.exe -Algorithm SHA256).Hash
+          $hashes = 'SugmaBoardSetup.exe', 'SugmaBoard.exe' | ForEach-Object { "$((Get-FileHash dist\$_ -Algorithm SHA256).Hash)  $_" }
           $m = [regex]::Match((Get-Content CHANGELOG.md -Raw), "(?ms)^## \[$([regex]::Escape($v))\][^\n]*\n(.*?)(?=^## \[|\z)")
           $notes = @(
             $m.Groups[1].Value.Trim(), '',
-            '**Get it:** download `SugmaBoard.exe` below and open it. To update, quit the old one first and replace it. The app is not code-signed yet, so Windows may warn you: choose **More info**, then **Run anyway**.', '',
-            '**SHA256:**', '```', $hash, '```',
-            'Verify the build: `gh attestation verify SugmaBoard.exe --repo ${{ github.repository }}`'
+            '**Get it:** download `SugmaBoardSetup.exe` below and open it. It also updates an older version. If Windows says it protected your PC, choose **More info**, then **Run anyway**: the app is not code-signed yet. `SugmaBoard.exe` is the same app without installing.', '',
+            '**SHA256:**', '```', ($hashes -join "`n"), '```',
+            'Verify the build: `gh attestation verify SugmaBoardSetup.exe --repo ${{ github.repository }}`'
           ) -join "`n"
           Set-Content -Path notes.md -Value $notes -Encoding utf8
-          gh release create $env:TAG dist/SugmaBoard.exe --title "Sugma Board $v" --notes-file notes.md
+          gh release create $env:TAG dist/SugmaBoardSetup.exe dist/SugmaBoard.exe --title "Sugma Board $v" --notes-file notes.md
