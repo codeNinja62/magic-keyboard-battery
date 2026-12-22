@@ -2,6 +2,28 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- How long the battery should last, or how long until it's full, in the menu and the tooltip.
+- **Low Battery Alerts**: 30% and 10%, 20% and 10%, only 10%, or off.
+- **Bluetooth Settings…** in the menu.
+- Opening the app while it is already running says so, instead of seeming to do nothing.
+
+### Fixed
+- After the lock screen, Ctrl+Alt+Delete or a UAC prompt, a modifier no longer stays stuck, and F1–F12 no longer lose
+  their special keys until that modifier is pressed again.
+- Locking the PC with Option+L or Control+L, or losing the keyboard while a key is held, no longer risks opening Start
+  or an app's menu bar.
+- The key fixes are back within about a second of the keyboard waking up, instead of up to five.
+- Low-battery alerts come back after a charge the PC didn't see, such as from a wall plug.
+- The menu is no longer rebuilt while it is open, when the level or the charger changes.
+- **Start with Windows** shows it when Task Manager or Settings turned it off, and turning it on works again.
+- Every menu item has its own access key.
+
+### Changed
+- Running from source needs Python 3.11 or newer; 3.10 no longer gets security fixes.
+
 ## [1.1.0] - 2026-12-03
 
 ### Changed

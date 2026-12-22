@@ -6,7 +6,8 @@
   python batt.pyw --selftest    check the logic without the keyboard
 
 Tray icon: the battery percentage, with a bolt beside it while charging; red at 20% or less on battery
-(Contrast themes: the theme's text colour only). Hover for details. Notifications at 20% and 10%, and when a
+(Contrast themes: the theme's text colour only). Hover for details: the level and, once the battery has moved a
+few points, how long it should last. Notifications at a level you choose (20% and 10% unless changed), and when a
 charge finishes. What the keys do is guide() below, which the menu's Key Guide shows.
 """
 import ctypes
@@ -59,11 +60,11 @@ def battery_loop(icon):
                 d = find_keyboard()
                 if not d:
                     show(icon, None, None)
-                    time.sleep(3)
+                    time.sleep(1)  # a scan takes about 3 ms, and the key fixes are off until one finds it
                     continue
                 h = hid.device()
                 h.open_path(d['path'])
-                name, state, quiet = d['product_string'], None, 0
+                name, state, quiet = d['product_string'][:64], None, 0  # a tooltip holds 127 characters
                 r = h.get_input_report(BATTERY, 3)
             else:
                 r = h.read(8, 1000)  # the keyboard pushes 0x90 itself whenever the level or charger changes
@@ -79,17 +80,78 @@ def battery_loop(icon):
                 h.close()
             h = None
             show(icon, None, None)
-            time.sleep(5)
+            time.sleep(1)
 
 
-def low_alert(level, plugged, warned):
-    """True once when the level first reaches 20%, and again at 10%; plugging in re-arms both."""
-    if plugged:
+def low_alert(level, plugged, warned, at=20):
+    """True once when the level first reaches `at` (the menu's choice, 0 is off), and again at 10%; plugging in
+    re-arms both. So does a level well above them: it was charged where we couldn't see it."""
+    if plugged or level > max(at, 10) + 5:  # + 5: a level that wavers by a point doesn't warn twice
         warned.clear()
         return False
-    due = {t for t in (20, 10) if level <= t} - warned
+    due = {t for t in {at, 10} if at and level <= t < min(warned, default=101)}  # raising `at` later isn't news
     warned |= due
     return bool(due)
+
+
+def span(sec):
+    """'about 40 minutes', 'about 3 weeks': the way a person rounds it."""
+    for unit, size, limit in (('minute', 60, 3600), ('hour', 3600, 2 * 86400), ('day', 86400, 14 * 86400),
+                              ('week', 604800, 60 * 86400), ('month', 2592000, float('inf'))):
+        if sec < limit:
+            n = max(5 * round(sec / 300), 5) if unit == 'minute' else max(round(sec / size), 1)
+            return f'about {n} {unit}' + 's' * (n != 1)
+
+
+def estimate(history):
+    """'About 3 weeks left' / 'About 40 minutes to full', from the rate of the current run of readings (the same
+    charger state, the level going one way), or None until it has moved 3 points: a guess from one reading is worse
+    than no answer."""
+    if not history:
+        return None
+    t, level, charging = history[-1]
+    way, start = 1 if charging else -1, history[-1]
+    for h in reversed(history[:-1]):  # back to where this run began
+        if h[2] != charging or (start[1] - h[1]) * way < -2:  # a jump the wrong way: charged while the PC was off
+            break
+        start = h
+    gained, took = (level - start[1]) * way, t - start[0]
+    if gained < 3 or took < 120:  # too few points, or too short a run to mean anything
+        return None
+    left = ((100 - level) if charging else level) * took / gained
+    if left > 365 * 86400 or (charging and level >= 100):
+        return None
+    return f'{span(left)} to full'.capitalize() if charging else f'{span(left)} left'.capitalize()
+
+
+HISTORY = os.path.join(os.environ.get('APPDATA', '.'), 'MagicKeyboard', 'history.json')
+history = []  # [unix time, percent, charging] each time the level or the charger changed, oldest first
+
+
+def log(state):
+    """Remember a reading if it differs from the last one; the keyboard only reports changes, so this is small."""
+    if state and (not history or history[-1][1:] != [state[0], state[1]]):
+        history.append([int(time.time()), state[0], state[1]])
+        del history[:-400]  # months of a battery that moves 1% every few hours
+        save_history()
+
+
+def save_history():
+    try:
+        os.makedirs(os.path.dirname(HISTORY), exist_ok=True)
+        with open(HISTORY, 'w') as f:
+            json.dump(history, f)
+    except OSError:  # unsaved just means a shorter memory after a restart
+        pass
+
+
+def load_history():
+    try:
+        with open(HISTORY) as f:
+            saved = json.load(f)
+        history[:] = [[int(t), int(p), bool(c)] for t, p, c in saved if 0 <= p <= 100][-400:]
+    except (OSError, ValueError, TypeError):  # missing, unreadable or malformed: start fresh
+        pass
 
 
 def charged(was, now, done):
@@ -177,22 +239,22 @@ def render(state, light, hc=None, n=32):
     return img
 
 
-def describe(state, name):
-    """(menu status line, tooltip)."""
+def describe(state, name, eta=None):
+    """(menu status line, tooltip); eta is estimate()'s line, shown under the level when there is one."""
     if state is None:
         return 'Keyboard Not Connected', 'Magic Keyboard not connected\nTurn it on or press a key to wake it.'
     level, charging = state
     text = f'{level}%' + (' · Charged' if charging and level == 100 else ' · Charging' if charging else '')
-    return f'Battery\t{text}', f'{name}\n{text}'  # the tab right-aligns the value in the menu
+    return f'Battery\t{text}', f'{name}\n{text}' + (f'\n{eta}' if eta else '')  # the tab right-aligns the menu value
 
 
 kbd = None  # (percent, charging) while connected; the key fixes only run then
-shown = status = None
+shown = status = eta = None
 warned, full = set(), set()  # low alerts sent, and the Fully Charged one
 
 
 def show(icon, state, name):
-    global kbd, shown, status
+    global kbd, shown, status, eta
     light, hc, px = light_taskbar(), contrast(), tray_px()
     if (state, name, light, hc, px) == shown:  # px too: the icon is redrawn when the display scale changes
         return
@@ -200,15 +262,16 @@ def show(icon, state, name):
     was, kbd = kbd, state
     if was and not state:
         release_all()
-    status, icon.title = describe(state, name)
+    log(state)
+    eta = estimate(history) if state else None
+    status, icon.title = describe(state, name, eta)
     try:  # shortcut: undocumented uxtheme ordinals, the only way to theme a Win32 popup menu; drop when pystray does
         uxtheme[135](0 if hc else 3 if light else 2)  # SetPreferredAppMode Default/ForceLight/ForceDark, as the taskbar
         uxtheme[136]()  # FlushMenuThemes
     except AttributeError:  # before Windows 10 1809 the menu just stays light
         pass
     icon.icon = render(state, light, hc, px)
-    icon.update_menu()
-    if state and low_alert(state[0], state[1], warned):  # one notification per reading, low battery first
+    if state and low_alert(state[0], state[1], warned, settings['alert']):  # one notification per reading, low battery first
         icon.notify(f'{name} has {state[0]}% left. Connect the cable to charge it.', 'Low Battery')
     elif charged(was, state, full):
         icon.notify(f'{name} is at 100%.', 'Fully Charged')
@@ -216,15 +279,15 @@ def show(icon, state, name):
         icon.notify("If it's under Show hidden icons (^), drag it onto the taskbar to keep it in view. "
                     'Click it for settings and the key guide.', 'Battery Level Is in the Taskbar')
         settings['hinted'] = True
-        try:
-            save_settings()
-        except OSError:  # unsaved just means the hint shows again next launch
-            pass
+        save_settings()
 
 
 SETTINGS = os.path.join(os.environ.get('APPDATA', '.'), 'MagicKeyboard', 'settings.json')
-settings = dict(command='alt', media=True, fn=True, hinted=False)
+settings = dict(command='alt', media=True, fn=True, hinted=False, alert=20)
+# the Low Battery Alerts choices; &: each its own access key, not A three times
+ALERTS = {30: 'At &30% and 10%', 20: 'At &20% and 10%', 10: 'At &10%', 0: 'Off'}
 RUN, RUN_NAME = r'Software\Microsoft\Windows\CurrentVersion\Run', 'MagicKeyboard'
+APPROVED = r'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'  # Task Manager's on / off
 
 
 def load_settings():
@@ -236,12 +299,17 @@ def load_settings():
         pass
     if settings['command'] not in LAYOUT:
         settings['command'] = 'alt'
+    if settings['alert'] not in ALERTS:
+        settings['alert'] = 20
 
 
 def save_settings():
-    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
-    with open(SETTINGS, 'w') as f:
-        json.dump(settings, f)
+    try:
+        os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
+        with open(SETTINGS, 'w') as f:
+            json.dump(settings, f)
+    except OSError:  # unsaved just means the choice lasts until Quit
+        pass
 
 
 def toggle(key, value=None):
@@ -249,17 +317,27 @@ def toggle(key, value=None):
     def flip(icon, item):
         settings[key] = not settings[key] if value is None else value
         save_settings()
-        icon.update_menu()
     return flip
 
 
 def autostart(enable=None):
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as k:
+    """Whether it really starts with Windows (Task Manager or Settings can turn the entry off), or turn it on / off."""
+    access = winreg.KEY_READ | winreg.KEY_SET_VALUE
+    with (winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, 0, access) as k,
+          winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, APPROVED, 0, access) as approved):
         if enable is None:
             try:
-                return bool(winreg.QueryValueEx(k, RUN_NAME))
+                winreg.QueryValueEx(k, RUN_NAME)
             except FileNotFoundError:
                 return False
+            try:
+                return not winreg.QueryValueEx(approved, RUN_NAME)[0][0] & 1  # first byte: 2 on, 3 off
+            except FileNotFoundError:  # never touched there: on
+                return True
+        try:  # turned on or off here, so an older choice in Task Manager no longer counts
+            winreg.DeleteValue(approved, RUN_NAME)
+        except FileNotFoundError:
+            pass
         if not enable:
             winreg.DeleteValue(k, RUN_NAME)
         elif getattr(sys, 'frozen', False):  # the built exe; __file__ would be inside its temp unpack folder
@@ -271,7 +349,6 @@ def autostart(enable=None):
 
 def toggle_autostart(icon, item):
     autostart(not autostart())
-    icon.update_menu()
 
 
 def quit_app(icon):
@@ -469,6 +546,9 @@ class INPUT(ctypes.Structure):
 
 
 HOOKPROC = ctypes.WINFUNCTYPE(W.LPARAM, ctypes.c_int, W.WPARAM, W.LPARAM)
+WINEVENTPROC = ctypes.WINFUNCTYPE(None, W.HANDLE, W.DWORD, W.HWND, W.LONG, W.LONG, W.DWORD, W.DWORD)
+user32.SetWinEventHook.argtypes = (W.DWORD, W.DWORD, W.HMODULE, WINEVENTPROC, W.DWORD, W.DWORD, W.DWORD)
+user32.SetWinEventHook.restype = W.HANDLE
 user32.SetWindowsHookExW.argtypes = (ctypes.c_int, HOOKPROC, W.HINSTANCE, W.DWORD)
 user32.SetWindowsHookExW.restype = W.HHOOK
 user32.CallNextHookEx.argtypes = (W.HHOOK, ctypes.c_int, W.WPARAM, W.LPARAM)
@@ -531,15 +611,28 @@ def send(vk, down):
     ext = sc >> 8 == 0xE0 or vk in NAV  # nav keys map to numpad scan codes without the E0 prefix
     flags = (0 if down else KEYEVENTF_KEYUP) | (KEYEVENTF_EXTENDEDKEY if ext else 0)
     i = INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(vk, sc & 0xFF, flags, 0, 0))
-    user32.SendInput(1, ctypes.byref(i), ctypes.sizeof(INPUT))
+    return user32.SendInput(1, ctypes.byref(i), ctypes.sizeof(INPUT))  # 0: refused
 
 
 def release_all():
+    """Let go of every key we sent. One that Windows refuses stays in held, for desktop_switched to try again."""
     with lock:
-        for vk, out in held.items():
-            if out > 0 and out != vk:  # not swallowed keys (0) or DIM / BRIGHTEN
-                send(out, False)
+        sent = {vk: out for vk, out in held.items() if out > 0 and out != vk}  # not swallowed (0), DIM or BRIGHTEN
         held.clear()
+    for vk, out in sent.items():  # outside the lock: the hook, which SendInput waits for, may be waiting for it
+        if out in (VK_LWIN, VK_RWIN, VK_LMENU, VK_RMENU):  # let go alone, it would open Start or the menu bar
+            send(MASK, True), send(MASK, False)
+        if not send(out, False):
+            with lock:
+                held.setdefault(vk, out)
+
+
+@WINEVENTPROC
+def desktop_switched(*_):
+    """The lock screen, Ctrl+Alt+Delete or a UAC prompt came or went. Keys let go there never reach the hook, so
+    without this Ctrl stays down after Command+Shift+Enter, or F1-F12 stay plain after Command+L. Windows refuses
+    our key-ups while it has the input and takes them on the way back."""
+    release_all()
 
 
 class GUID(ctypes.Structure):
@@ -626,6 +719,10 @@ def selftest():
     assert [low_alert(lv, False, w) for lv in (30, 20, 19, 12, 10, 3)] == [False, True, False, False, True, False]
     assert not low_alert(3, True, w) and not w and low_alert(15, False, w)
     assert low_alert(8, False, set())  # starting below 10% warns once
+    w = {20, 10}
+    assert not low_alert(21, False, w) and w and not low_alert(20, False, w)  # wavering around 20%: once
+    assert not low_alert(90, False, w) and low_alert(20, False, w)  # charged unseen, from a wall plug: re-armed
+    assert not low_alert(19, False, w, 30) and low_alert(10, False, w, 30)  # raised to 30% after the 20% alert
 
     s, h = dict(command='alt', media=True, fn=True), {}
 
@@ -693,14 +790,21 @@ def selftest():
             out = {VK_LWIN: cmd, VK_LMENU: opt}.get(mod, mod)
             assert keys(mod, key, -key, -mod) == [out, key, key, out] and not h, (mode, mod, key)
     sent, real = [], globals()['send']
-    globals()['send'] = lambda vk, down: sent.append((vk, down))
+    globals()['send'] = lambda vk, down: sent.append((vk, down)) or 1
     try:  # quitting mid-press lets go of what we sent, never of a marker or a swallowed key
         held.update({VK_LWIN: VK_LMENU, VK_F1: DIM, VK_F3: 0, VK_C: VK_C})
         release_all()
-        assert sent == [(VK_LMENU, False)] and not held
+        assert sent == [*mask, (VK_LMENU, False)] and not held  # masked: no menu bar, no Start behind the lock
         held.update({VK_LWIN: 0, VK_LEFT: VK_HOME, VK_LMENU: VK_LCONTROL, VK_LCONTROL: VK_RCONTROL})  # mid-chord
         release_all()
-        assert sent[1:] == [(VK_HOME, False), (VK_LCONTROL, False), (VK_RCONTROL, False)] and not held
+        assert sent[3:] == [(VK_HOME, False), (VK_LCONTROL, False), (VK_RCONTROL, False)] and not held
+        held.update({VK_LSHIFT: VK_LSHIFT, VK_LWIN: VK_LCONTROL})  # a UAC prompt: refused now, let go on the way back
+        globals()['send'] = lambda vk, down: 0
+        desktop_switched(0, 0, 0, 0, 0, 0, 0)
+        assert held == {VK_LWIN: VK_LCONTROL}
+        globals()['send'] = lambda vk, down: 1
+        desktop_switched(0, 0, 0, 0, 0, 0, 0)
+        assert not held
     finally:
         globals()['send'] = real
     s['command'] = 'alt'
@@ -719,11 +823,48 @@ def selftest():
     class Icon:  # what show() needs of a tray icon, recording notification titles
         title = icon = None
         notes = []
-        update_menu = staticmethod(lambda: None)
         notify = staticmethod(lambda text, title: Icon.notes.append(title))
 
-    real_save = globals()['save_settings']
-    globals()['save_settings'] = lambda: None  # never touch the real settings file
+    w = set()  # the alert level is the user's: 30 warns earlier, 10 only at 10, 0 never
+    assert low_alert(30, False, w, 30) and not low_alert(25, False, w, 30) and low_alert(10, False, w, 30)
+    assert [low_alert(lv, False, set(), 10) for lv in (20, 11, 10)] == [False, False, True]
+    assert not low_alert(3, False, set(), 0)
+    assert [span(s) for s in (60, 40 * 60, 5400, 36 * 3600, 3 * 86400, 20 * 86400, 100 * 86400)] == [
+        'about 5 minutes', 'about 40 minutes', 'about 2 hours', 'about 36 hours', 'about 3 days',
+        'about 3 weeks', 'about 3 months']
+    day = 86400  # 1% every 7 hours: the estimate comes from the run of readings, never from one
+    drain = [[0, 80, False], [7 * 3600, 79, False], [14 * 3600, 78, False]]
+    assert estimate(drain[:1]) is None and estimate(drain) is None  # under 3 points: no guess
+    assert estimate(drain + [[21 * 3600, 77, False]]) == 'About 3 weeks left'  # 77% at 1% per 7 hours
+    assert estimate([[0, 99, False], [day, 70, False], [day + 60, 70, True], [day + 600, 70, True]]) is None
+    assert estimate([[0, 40, True], [30 * 60, 70, True]]) == 'About 30 minutes to full'  # 30 points per half hour
+    assert estimate([[0, 20, True], [600, 100, True]]) is None and estimate([]) is None
+    assert estimate([[0, 90, False], [day, 87, False], [2 * day, 99, True], [3 * day, 100, True]]) is None  # at 100
+    assert estimate([[0, 100, False], [1, 99, False], [2, 98, False], [3, 97, False]]) is None  # 3 seconds of data: no guess
+    unseen = [[0, 40, False], [day, 20, False], [5 * day, 100, False]]  # charged while the PC was off
+    assert estimate(unseen + [[6 * day, 98, False]]) is None  # too little since the charge
+    assert estimate(unseen + [[6 * day, 95, False], [7 * day, 90, False]]) == 'About 3 weeks left'  # 5% a day since
+    assert estimate([[0, 90, False], [day, 88, False], [2 * day, 89, False], [3 * day, 84, False]]) == 'About 6 weeks left'
+    real_keys, test_key = (RUN, APPROVED), r'Software\MagicKeyboardSelftest'  # never the real startup entry
+    try:
+        globals()['RUN'], globals()['APPROVED'] = test_key + r'\Run', test_key + r'\Approved'
+        winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN).Close()
+        assert not autostart()
+        autostart(True)
+        assert autostart()
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, APPROVED) as k:
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_BINARY, b'\3' + bytes(11))  # turned off in Task Manager
+        assert not autostart()
+        autostart(True)  # turned on again in the menu: it really is on
+        assert autostart()
+        autostart(False)
+        assert not autostart()
+    finally:
+        for key in (RUN, APPROVED, test_key):
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+        globals()['RUN'], globals()['APPROVED'] = real_keys
+    real_save, real_hist, saved_hist = globals()['save_settings'], globals()['save_history'], list(history)
+    globals()['save_settings'] = globals()['save_history'] = lambda: None  # never touch the real files
     try:  # one notification per reading: low battery before the first-run hint, which waits for a quiet reading
         for st in ((15, False), (99, True), (100, True)):
             show(Icon, st, 'K')
@@ -733,7 +874,9 @@ def selftest():
         show(Icon, (50, False), 'K')
         assert Icon.notes[2:] == ['Battery Level Is in the Taskbar'] and settings['hinted']
     finally:
-        globals()['save_settings'] = real_save
+        assert history[-1][1:] == [50, False] and len(history) == 4  # one entry per changed reading, none for the dash
+        globals()['save_settings'], globals()['save_history'] = real_save, real_hist
+        history[:] = saved_hist
     for n in (16, 20, 32):  # the tray's sizes at 100%, 125% and 200%
         for light in (False, True):
             for st in (None, (5, False), (42, False), (100, False), (42, True), (5, True)):
@@ -767,7 +910,7 @@ def selftest():
     try:  # a click on the icon while its menu is open closes the menu; the click after that opens it again
 
         class Probe(Tray):
-            __del__ = lambda self: None  # never initialised as a real icon
+            __del__ = update_menu = lambda self: None  # never initialised as a real icon
 
         pystray.Icon._on_notify = lambda self, w, l: opened.append(l)
         p, globals()['clicked_icon'] = Probe.__new__(Probe), lambda icon: True
@@ -796,6 +939,7 @@ class Tray(pystray.Icon):
         if time.monotonic() - self.closed_by_click < 1:  # clicking the icon again closes the menu, as on a Mac
             self.closed_by_click = 0.0  # (bounded: a hidden icon's rect is the ^ button, whose button-up isn't ours)
             return 0
+        self.update_menu()  # built as it opens: always current, and never destroyed while open by the battery thread
         super()._on_notify(wparam, 0x205)  # blocks while the menu is open
         if clicked_icon(self):
             self.closed_by_click = time.monotonic()
@@ -819,9 +963,12 @@ def main():
     except AttributeError:  # before Windows 10 1703: stretched, as before
         pass
     kernel32.CreateMutexW(None, False, 'Local\\MagicKeyboardBattery')
-    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: already running
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: say so, or a second double-click seems to do nothing
+        user32.MessageBoxW(None, "Its icon is in the taskbar. If you don't see it, look under Show hidden icons (^).",
+                           'Magic Keyboard Battery Is Already Running', 0x10040)  # MB_ICONINFORMATION, foreground
         return
     load_settings()
+    load_history()
     try:
         if autostart():
             autostart(True)  # point an older entry (the script, or a moved exe) at this copy
@@ -835,8 +982,10 @@ def main():
     # Low-level hooks run on the installing thread's message loop; pystray's loop runs on this thread.
     if not user32.SetWindowsHookExW(13, hook, kernel32.GetModuleHandleW(None), 0):  # WH_KEYBOARD_LL
         raise ctypes.WinError(ctypes.get_last_error())
+    user32.SetWinEventHook(0x20, 0x20, None, desktop_switched, 0, 0, 0)  # EVENT_SYSTEM_DESKTOPSWITCH, this thread's loop
     menu = pystray.Menu(
         pystray.MenuItem(lambda item: status, None, default=True),  # a bold header: status, not a command
+        pystray.MenuItem(lambda item: eta, None, visible=lambda item: bool(eta)),  # not disabled: that grey is 2.7:1
         pystray.Menu.SEPARATOR,
         pystray.MenuItem('Command Key', pystray.Menu(*(  # three related choices: a submenu (menus.md › Submenus)
             pystray.MenuItem(label, toggle('command', value), radio=True,
@@ -845,8 +994,14 @@ def main():
         pystray.MenuItem('Use F1–F12 as Special Keys', toggle('media'), checked=lambda item: settings['media']),
         pystray.MenuItem('Use Right &Option as Fn', toggle('fn'),  # &: its own access key, not U again
                          checked=lambda item: settings['fn']),
-        pystray.MenuItem('Key Guide', key_guide),
+        pystray.MenuItem('&Key Guide', key_guide),
         pystray.Menu.SEPARATOR,
+        pystray.MenuItem('Low Battery Alerts', pystray.Menu(*(
+            pystray.MenuItem(label, toggle('alert', value), radio=True,
+                             checked=lambda item, value=value: settings['alert'] == value)
+            for value, label in ALERTS.items()))),
+        pystray.MenuItem('Blue&tooth Settings…', lambda icon, item: threading.Thread(  # off the hook's thread
+            target=os.startfile, args=('ms-settings:bluetooth',), daemon=True).start()),
         pystray.MenuItem('Start with Windows', toggle_autostart, checked=lambda item: autostart()),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem('Quit Magic Keyboard Battery', quit_app),

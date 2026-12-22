@@ -12,7 +12,7 @@ pythonw batt.pyw             # run the app
 python build.py              # build dist\MagicKeyboardBattery.exe (runs the selftest first)
 ```
 
-Python 3.10 or newer, on Windows. Write files with LF line endings.
+Python 3.11 or newer, on Windows. Write files with LF line endings.
 
 ## Conventions
 
