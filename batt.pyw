@@ -1362,6 +1362,7 @@ class Setup:
 
     def __init__(self, everything=False, on=True):
         self.everything, self.on, self.step, self.since = everything, on, 'start' if on else 'ask', time.monotonic()
+        self.pressed = 0, 0.0  # how many of the two keys, and when the last one was
 
     def go(self, step):
         self.step, self.since = step, time.monotonic()
@@ -1410,21 +1411,18 @@ class Setup:
                             text='Turn it off, then on again.\nIf it’s on a cable, unplug it and plug it back in.')
             self.go('try')
         if self.step == 'try':
-            globe, touch = VK_GLOBE in heard, VK_TOUCH in heard
-            if globe and touch and waited > .9:
+            globe, touch, now = VK_GLOBE in heard, VK_TOUCH in heard, time.monotonic()
+            if len(heard) != self.pressed[0]:
+                self.pressed = len(heard), now
+            since = now - max(self.since, self.pressed[1])
+            if globe and touch and since > .9:  # long enough to see the second tick
                 self.go('copy' if self.everything else 'done')
             else:
-                if not (globe and touch):
-                    self.touched = getattr(self, 'touched', 0) if len(heard) == getattr(self, 'count', 0) else time.monotonic()
-                    self.count = len(heard)
-                elif not getattr(self, 'both', None):
-                    self.both = self.since = time.monotonic()  # let the second tick be seen
                 states = dict(globe='done' if globe else 'ask', touch='done' if touch else 'ask' if globe else 'quiet')
                 title = 'Both keys work' if globe and touch else 'Now press Touch ID' if globe else 'Press the Globe key'
                 text = ('' if globe and touch else 'It’s at the top right.' if globe else 'It’s at the bottom left.')
-                stuck = time.monotonic() - max(self.since, getattr(self, 'touched', 0)) > 12
                 return dict(title=title, picture=keyboard(**states), text=text or 'Nicely done.',
-                            note='Nothing happening? Turn the keyboard off and on, or restart the PC.' if stuck else None,
+                            note='Nothing happening? Turn the keyboard off and on, or restart the PC.' if since > 12 else None,
                             style='plain', buttons=[] if globe and touch else [('Skip', lambda: self.go('copy' if self.everything else 'done'))])
         if self.step == 'copy':
             if heard:
@@ -1851,8 +1849,8 @@ def selftest():
 
         def both_keys(setup):
             heard.update((VK_GLOBE, VK_TOUCH))
-            setup.page()
-            setup.since -= 2
+            assert setup.page()['title'] == 'Both keys work'
+            setup.since, setup.pressed = setup.since - 2, (2, setup.pressed[1] - 2)
         setup = Setup(everything=True)  # a new person: turn on, press both keys, copy like on a Mac
         seen, _ = walk(setup, 'Turn On', lambda: heard.add(VK_GLOBE), lambda: both_keys(setup), lambda: heard.add('ctrl'))
         assert seen == ['Turn on two more keys', 'Press the Globe key', 'Now press Touch ID', 'How do you copy?', 'You’re all set'], seen
